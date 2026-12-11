@@ -42,10 +42,9 @@ from. Code from a pull request is read before it is run.
 
 Some files are rendered from a project template that is not published:
 `worker.just`, `.pre-commit-config.yaml`, `.gitleaks.toml`, `.npmrc`,
-`tsconfig.json`, `biome.json`, `.github/workflows/ci.yml`,
-`CLAUDE.standard.md` and the upper part of `.gitignore`. Here they change only
-when the template does, so a pull request that edits one will be asked to
-leave it out. In a fork they are ordinary files: there is no template to stay
+`tsconfig.json`, `biome.json`, `.github/workflows/ci.yml` and the upper part
+of `.gitignore`. Here they change only when the template does, so a pull
+request that edits one will be asked to leave it out. In a fork they are ordinary files: there is no template to stay
 in step with, and you can edit them freely. `CLAUDE.md` mentions `copier
 update` and a "Personal Tool Standard"; both refer to that template and do
 not apply to a fork.

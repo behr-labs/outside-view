@@ -6,6 +6,10 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Removed
+
+- **`CLAUDE.standard.md`.** It held the maintainer's own working rules (merge policy, labels, machines), which are no use to a contributor or a fork and read as instructions to their agents. `CLAUDE.md` keeps the project's build, test and security rules. Skill upload needed: no; nothing to deploy.
+
 ## [0.2.0] - 2026-12-11
 
 The first public release.

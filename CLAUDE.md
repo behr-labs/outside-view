@@ -4,11 +4,6 @@ A remote MCP server on Cloudflare Workers. It lets an AI assistant get an
 independent view from a model built by another lab, and have a model from a
 third lab compare the answers. Model calls go through OpenRouter.
 
-The rules every repo on the Personal Tool Standard shares are in `CLAUDE.standard.md`, which the template
-owns:
-
-@CLAUDE.standard.md
-
 ## Architecture
 
 - `src/index.ts` and `src/app.ts`: the Worker entry point and request routing. `GET /health` is the only route that needs no sign-in; everything else goes through the OAuth provider.
