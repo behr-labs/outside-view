@@ -1,0 +1,7 @@
+# Local secret values for `wrangler dev` (`just dev`). Copy to .dev.vars, which is gitignored, and fill in.
+# These are placeholders: never put a real value in this file.
+OPENROUTER_API_KEY="<your-openrouter-key>"
+GITHUB_CLIENT_ID="<github-oauth-client-id>"
+GITHUB_CLIENT_SECRET="<github-oauth-client-secret>"
+# The JSON of your configuration on one line, as `just config` would upload it (see config.example.json).
+USER_CONFIG='{"allowed_github_ids": [1]}'

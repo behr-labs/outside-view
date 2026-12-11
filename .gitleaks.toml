@@ -1,0 +1,14 @@
+# Template-owned. gitleaks' default rules, plus an allowance for secret references: config files hold
+# `op://...` and `keychain:...` references, which name a secret and are not one.
+title = "personal tool standard"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Secret references (op:// and keychain:) are safe to commit"
+regexTarget = "match"
+regexes = [
+    '''op://[A-Za-z0-9 ._/-]+''',
+    '''keychain:[A-Za-z0-9._/-]+''',
+]

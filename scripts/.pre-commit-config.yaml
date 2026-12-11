@@ -1,0 +1,33 @@
+# This repo's own hooks: the private-terms scan. The shared hooks (gitleaks, file
+# hygiene, Biome) are in the hook config at the top of the repo. prek runs this
+# file as a second project, so its hooks start in scripts/: each one changes to
+# the top of the repo first.
+#
+# The terms file is ~/.config/outside-view/terms.txt (see scripts/lib/private-dir.ts).
+# Passes when it does not exist.
+repos:
+  - repo: local
+    hooks:
+      - id: no-personal-terms
+        name: no personal terms (staged files)
+        language: system
+        entry: bash -c 'cd "$(git rev-parse --show-toplevel)" && exec node scripts/check-neutral.ts --staged'
+        pass_filenames: false
+        always_run: true
+        stages: [pre-commit]
+      - id: no-personal-terms-message
+        name: no personal terms (commit message)
+        language: system
+        # The message file's path is relative to this folder, so it is made absolute before the change.
+        entry: bash -c 'case "$1" in /*) message="$1" ;; *) message="$PWD/$1" ;; esac; cd "$(git rev-parse --show-toplevel)" && exec node scripts/check-neutral.ts --message "$message"' --
+        stages: [commit-msg]
+      # Reads the commits as git stored them, so it also sees what the message hook cannot: a comment
+      # line kept by a --cleanup option, and a commit made with the hooks skipped. prek installs it only
+      # when asked: `prek install --hook-type pre-push`.
+      - id: no-personal-terms-push
+        name: no personal terms (commits to be pushed)
+        language: system
+        entry: bash -c 'cd "$(git rev-parse --show-toplevel)" && exec node scripts/check-neutral.ts --push "${PRE_COMMIT_TO_REF:-HEAD}"'
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]

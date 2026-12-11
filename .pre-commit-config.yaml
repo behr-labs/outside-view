@@ -1,0 +1,51 @@
+# Template-owned. The hooks every Worker has, run by prek: gitleaks, file hygiene and Biome. gitleaks is a
+# system binary and Biome comes from the lockfile: if either is missing its hook fails and the commit is
+# blocked.
+#
+# A repo keeps hooks of its own in a config of its own in a sub-folder (for example scripts/), which prek
+# runs as a second project. Its hooks run in that folder and see the files below it; a hook that needs the
+# whole repo changes to `git rev-parse --show-toplevel` first. Its commit-msg hooks are installed because
+# this file asks for that hook type.
+#
+# A hook that rewrites files runs on a commit only; `just check` runs Biome itself and changes no file.
+# `worker-configuration.d.ts` is written by `wrangler types` and left exactly as generated, so the hygiene
+# hooks and Biome leave it alone. The secret scan is never switched off for a path.
+default_install_hook_types: [pre-commit, commit-msg]
+repos:
+  - repo: local
+    hooks:
+      - id: gitleaks
+        name: gitleaks (staged changes)
+        entry: gitleaks git --pre-commit --staged --redact --no-banner --config .gitleaks.toml
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-commit]
+      - id: biome
+        name: biome check --write
+        entry: npx --no-install biome check --write --no-errors-on-unmatched --files-ignore-unknown=true
+        language: system
+        types: [text]
+        require_serial: true
+        stages: [pre-commit]
+        exclude: '^worker-configuration\.d\.ts$'
+  - repo: builtin
+    hooks:
+      - id: check-yaml
+        stages: [pre-commit, manual]
+      # JSON with comments (wrangler.jsonc) is not JSON; wrangler and Biome read it.
+      - id: check-json
+        stages: [pre-commit, manual]
+        exclude: '\.jsonc$'
+      - id: check-toml
+        stages: [pre-commit, manual]
+      - id: end-of-file-fixer
+        stages: [pre-commit]
+        exclude: '^worker-configuration\.d\.ts$'
+      # Two trailing spaces end a line in Markdown, so they are left alone there.
+      - id: trailing-whitespace
+        args: [--markdown-linebreak-ext=md, --markdown-linebreak-ext=markdown]
+        stages: [pre-commit]
+        exclude: '^worker-configuration\.d\.ts$'
+      - id: check-added-large-files
+        stages: [pre-commit]

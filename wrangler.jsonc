@@ -1,0 +1,32 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "outside-view",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  // Security invariant: Workers observability and log push stay off.
+  "observability": {
+    "enabled": false,
+    "logs": { "enabled": false },
+    "traces": { "enabled": false }
+  },
+  "logpush": false,
+  // Replaced at deploy time with the deployed commit.
+  "vars": { "COMMIT": "dev" },
+  // Sign-in state and tokens. No ID here: Wrangler creates the namespace on
+  // the first deploy and links it by binding name. The OAuth library requires
+  // this exact binding name.
+  "kv_namespaces": [{ "binding": "OAUTH_KV" }],
+  // The call log: metadata only, never a question or an answer. No ID here
+  // either; the database is created and found by name.
+  "d1_databases": [{ "binding": "DB", "database_name": "outside-view-log", "migrations_dir": "migrations" }],
+  // Background jobs: one object per job. It runs the job's model calls and
+  // holds the result, encrypted under a key only the caller's ticket holds,
+  // until it is collected or expires. No ID here: a class is named, not a
+  // resource. SQLite-backed, the only kind the free plan offers.
+  "durable_objects": { "bindings": [{ "name": "JOBS", "class_name": "ReviewJob" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ReviewJob"] }]
+  // Secrets are set with `wrangler secret put` and are not listed here, so a
+  // first deploy works before they exist. Their types are in src/env.d.ts.
+}

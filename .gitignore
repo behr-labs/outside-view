@@ -1,0 +1,41 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+/dist/
+/build/
+.venv/
+.ruff_cache/
+.pytest_cache/
+.hypothesis/
+.coverage
+htmlcov/
+.env
+.env.*
+.DS_Store
+.idea/
+.vscode/
+.claude/settings.local.json
+.claude/worktrees/
+.claude/.cc-writes/
+/records/
+
+# A Worker: dependencies, wrangler's local state, local secret values
+node_modules/
+.wrangler/
+.dev.vars
+.dev.vars.*
+
+# ---- project rules below this line ----
+
+# The placeholder file that documents .dev.vars
+!.dev.vars.example
+
+# Private, local-only material
+.private/
+
+# Local Wrangler config (holds resource IDs)
+wrangler.local.jsonc
+.wrangler.local.jsonc
+
+# Kept on disk for `copier update`; it names where the template lives, which this repo does not publish
+.copier-answers.yml

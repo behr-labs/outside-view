@@ -1,0 +1,44 @@
+{
+  "allowed_github_ids": [0],
+  "denylist": [],
+  "persona": "a senior decision-maker",
+  "lenses": {
+    "competitor": "You run strategy at a rival organisation. How do you exploit this decision?"
+  },
+  "region": "global",
+  "models": {
+    "second": "google/gemini-4-neon",
+    "chairman": "openai/gpt-6.2-astra",
+    "chairman_fallback": "openai/gpt-6.2-sol"
+  },
+  "caps": {
+    "max_input_chars": 100000,
+    "max_output_tokens": 32000
+  },
+  "time": {
+    "budget_ms": 50000,
+    "max_budget_ms": 225000,
+    "chairman_reserve_ms": 40000
+  },
+  "effort": {
+    "second": "low",
+    "chairman": "medium"
+  },
+  "jobs": {
+    "budget_ms": 600000,
+    "wait_ms": 45000,
+    "result_ttl_ms": 300000,
+    "max_running": 3
+  },
+  "web": {
+    "enabled": true,
+    "max_results": 5
+  },
+  "stats": {
+    "min_calls": 30,
+    "no_disagreement_share": 0.6,
+    "challenge_agree_share": 0.6,
+    "changed_answer_share": 0.1,
+    "chairman_same_side_share": 0.85
+  }
+}
