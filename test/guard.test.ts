@@ -70,7 +70,7 @@ describe("confidentiality tripwire", () => {
     expect(error.message).not.toContain("secret words");
   });
 
-  // Regression (DB, 10 Dec): the refusal did not say what tripped it, so the
+  // Regression: the refusal did not say what tripped it, so the
   // user could not tell which word, or which entry, to look at.
   it("says which input, which entry, where and how long, and how many entries matched", () => {
     const denylist = ["Zebra", "Blue 42", "unused"];
