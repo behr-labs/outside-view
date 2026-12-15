@@ -1,6 +1,6 @@
 # Template-owned. gitleaks' default rules, plus an allowance for secret references: config files hold
 # `op://...` and `keychain:...` references, which name a secret and are not one.
-title = "personal tool standard"
+title = "gitleaks rules: the defaults, plus secret references"
 
 [extend]
 useDefault = true
