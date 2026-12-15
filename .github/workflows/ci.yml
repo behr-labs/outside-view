@@ -1,8 +1,14 @@
-# Template-owned. One short Linux job per push. It reports; the local hooks and the audit enforce. It never
-# deploys and holds no secret: deploys happen from the Mac only.
+# Template-owned. One short Linux job per push to main or pull request. It reports; the local hooks and the
+# audit enforce. It never deploys and holds no secret: deploys happen from the deployer's own computer.
 name: ci
 
-on: push
+# On a push to main, and on every pull request, a fork's included: a pull request from a fork pushes to the fork,
+# so `push` alone leaves it with no check. `pull_request` runs the fork's code with a read-only token and no secrets;
+# never `pull_request_target`, which would run it with this repo's.
+on:
+  push:
+    branches: [main]
+  pull_request:
 
 permissions:
   contents: read
