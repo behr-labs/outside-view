@@ -349,6 +349,24 @@ This server is meant to be switched on per chat in claude.ai. Registering it
 globally in a coding agent is not recommended: it would put a tool that sends
 content to outside providers within reach of every session.
 
+## Using it from Claude Code
+
+Claude Code needs a client of its own. Create it with `just client claude-code`,
+then add the server in the project where you want it, with the client ID that
+command prints and the connector URL that the deploy step prints:
+
+```
+claude mcp add --transport http --client-id <client ID> outside-view <connector URL>
+```
+
+Then run `/mcp` in Claude Code, choose outside-view and sign in. Without
+`--scope`, the server is added to the current project only, for you alone.
+For the reason above, do not add `--scope user`. Do not add `--scope project`
+either: it writes the server into `.mcp.json`, which is meant to be committed
+and would share your connector URL and client ID. Every session in the
+project can reach the server, so turn it off in `/mcp` when you do not need
+it, or remove it with `claude mcp remove outside-view`.
+
 ## Using the lenses without the server
 
 A perspective needs no tool. When you ask "what would a CFO say?", the
