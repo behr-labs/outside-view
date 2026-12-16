@@ -360,8 +360,12 @@ claude mcp add --transport http --client-id <client ID> outside-view <connector 
 ```
 
 Then run `/mcp` in Claude Code, choose outside-view and sign in. Without
-`--scope`, the server is added to the current project only. For the reason
-above, do not add `--scope user`.
+`--scope`, the server is added to the current project only, for you alone.
+For the reason above, do not add `--scope user`. Do not add `--scope project`
+either: it writes the server into `.mcp.json`, which is meant to be committed
+and would share your connector URL and client ID. Every session in the
+project can reach the server, so turn it off in `/mcp` when you do not need
+it, or remove it with `claude mcp remove outside-view`.
 
 ## Using the lenses without the server
 
