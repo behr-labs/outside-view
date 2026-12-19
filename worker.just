@@ -1,4 +1,4 @@
-# Template release v1.0.19. Written by Copier: the release this file came from.
+# Template release v1.0.20. Written by Copier: the release this file came from.
 # Template-owned. The verbs every Worker has: check, dev, deploy and upgrade. The repo's own `justfile` imports
 # this file and adds its own recipes; a recipe there with the same name as one here replaces it (with
 # `set allow-duplicate-recipes`). Settings live here, so the repo's file sets none.
