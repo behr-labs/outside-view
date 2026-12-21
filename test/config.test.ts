@@ -77,6 +77,7 @@ describe("USER_CONFIG parsing", () => {
     ["a login name instead of a numeric ID", JSON.stringify({ allowed_github_ids: ["someone"] })],
     ["a negative ID", JSON.stringify({ allowed_github_ids: [-1] })],
     ["a model ID without a vendor", JSON.stringify({ models: { second: "novendor" } })],
+    ["an Anthropic model", JSON.stringify({ models: { second: "anthropic/any-model" } })],
     ["an empty denylist term", JSON.stringify({ denylist: [" "] })],
     ["a bad lens name", JSON.stringify({ lenses: { "Bad Name": "text" } })],
     ["an unknown region", JSON.stringify({ region: "moon" })],

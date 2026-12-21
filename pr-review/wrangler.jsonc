@@ -1,0 +1,29 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  // The pull-request reviewer: a second Worker built from this repo, deployed
+  // apart from the main server. It shares code (src/openrouter, src/body.ts),
+  // never bindings or secrets. See pr-review/README.md.
+  "name": "pr-review",
+  "main": "../src/pr-review/index.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  // Security invariant: Workers observability and log push stay off.
+  "observability": {
+    "enabled": false,
+    "logs": { "enabled": false },
+    "traces": { "enabled": false }
+  },
+  "logpush": false,
+  "vars": {
+    // Replaced at deploy time with the deployed commit.
+    "COMMIT": "dev",
+    // Two models from two different labs. Either can block a change.
+    "REVIEW_MODELS": "anthropic/claude-opus-5.5,google/gemini-4-neon"
+  },
+  // One object per pull request. SQLite-backed, the only kind the free plan offers.
+  "durable_objects": { "bindings": [{ "name": "REVIEWS", "class_name": "PrReviewJob" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PrReviewJob"] }]
+  // Secrets (wrangler secret put -c pr-review/wrangler.jsonc): OPENROUTER_API_KEY,
+  // GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET, ALLOWED_ACCOUNT_IDS.
+}

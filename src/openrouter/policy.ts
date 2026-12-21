@@ -9,6 +9,13 @@
 //   "safety retention" endpoint: prompts and responses may be kept for abuse
 //   monitoring and are not used for training. That is accepted for Google
 //   models and nothing weaker is.
+// - Anthropic models: served by Anthropic only, on the account owner's own
+//   Anthropic key (OpenRouter BYOK). Anthropic does not train on API data and
+//   keeps only content flagged for abuse, so this is "safety" retention. Such
+//   a key is not declared zero-retention, so these requests do not demand
+//   ZDR; data collection is still denied and fallbacks are still off. The
+//   main server's tools never call these models (`assertVendorIndependence`
+//   and the default allowlist); the pull-request reviewer in `pr-review/` does.
 // - Any other vendor: no policy, so the model cannot be called.
 //
 // The code pins the provider and checks which provider answered. It cannot
@@ -36,6 +43,8 @@ export interface ModelPolicy {
   readonly maxTokensParam: "max_tokens" | "max_completion_tokens";
   /** The output modes to try, in order. The second is used only when the first reply is unusable. */
   readonly outputModes: readonly [OutputMode, OutputMode];
+  /** Whether the request demands zero-retention endpoints (`provider.zdr`). */
+  readonly requireZdr: boolean;
 }
 
 interface VendorPolicy {
@@ -44,6 +53,7 @@ interface VendorPolicy {
   readonly retention: RetentionClass;
   readonly maxTokensParam: ModelPolicy["maxTokensParam"];
   readonly outputModes: ModelPolicy["outputModes"];
+  readonly requireZdr: boolean;
 }
 
 const VENDOR_POLICIES: Readonly<Record<string, VendorPolicy>> = {
@@ -53,6 +63,7 @@ const VENDOR_POLICIES: Readonly<Record<string, VendorPolicy>> = {
     retention: "zdr",
     maxTokensParam: "max_completion_tokens",
     outputModes: ["native", "prompted"],
+    requireZdr: true,
   },
   google: {
     tags: { global: "google-vertex/global", eu: "google-vertex/eu" },
@@ -64,6 +75,17 @@ const VENDOR_POLICIES: Readonly<Record<string, VendorPolicy>> = {
     // stray words and no answer: 8 of 28 live calls on one long input in
     // November 2026, against 0 of 19 with the schema in the prompt.
     outputModes: ["prompted", "native"],
+    requireZdr: true,
+  },
+  anthropic: {
+    // OpenRouter has no EU endpoint for Anthropic: the EU region pins the same one.
+    tags: { global: "anthropic", eu: "anthropic" },
+    providerName: "Anthropic",
+    retention: "safety",
+    maxTokensParam: "max_tokens",
+    outputModes: ["prompted", "native"],
+    // A BYOK key is not a ZDR endpoint; demanding ZDR would filter it out.
+    requireZdr: false,
   },
 };
 
@@ -89,6 +111,7 @@ export function policyFor(modelId: string, region: Region): ModelPolicy | undefi
     retention: vendor.retention,
     maxTokensParam: vendor.maxTokensParam,
     outputModes: vendor.outputModes,
+    requireZdr: vendor.requireZdr,
   };
 }
 

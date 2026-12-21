@@ -6,6 +6,11 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **A pull-request reviewer, deployed as a second Worker.** `src/pr-review/` with its own `pr-review/wrangler.jsonc`: a GitHub App's webhook that has two models from two different labs review each new commit on a pull request, blind (the diff only, never the title, description or repository instructions), and posts the verdict as the `independent-review` check. Either model can block; a model that gives no usable answer, a binary file and a change over 150,000 characters fail the check too. A ruleset that requires the check from that App makes it a gate the change's author cannot post or skip. Webhook deliveries are verified against the App's secret before they are read; only accounts on an allowlist of numeric IDs are reviewed. `just pr-review-deploy` and `just pr-review-secrets`; setup in `pr-review/README.md`. The main server is unchanged apart from the policy entry below. Skill upload needed: no; the connector stays as it is.
+- **Anthropic models have a routing policy,** pinned to Anthropic on the deployer's own key (OpenRouter BYOK), safety retention, without the per-request zero-retention demand that would filter such a key out. Only the pull-request reviewer uses it: the main server's configuration refuses an Anthropic model, since its tools exist to give a view from outside Claude's lab. Security invariant 4 is amended accordingly.
+
 ### Removed
 
 - **`CLAUDE.standard.md`.** It held the maintainer's own working rules (merge policy, labels, machines), which are no use to a contributor or a fork and read as instructions to their agents. `CLAUDE.md` keeps the project's build, test and security rules. Skill upload needed: no; nothing to deploy.

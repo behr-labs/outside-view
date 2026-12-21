@@ -301,7 +301,9 @@ export function buildRequest<T>(
       data_collection: "deny",
       // Admits zero-retention endpoints and, where the account allows it,
       // safety-retention ones. Never an endpoint that retains for training.
-      zdr: true,
+      // Left out only where the policy says the pinned endpoint is the owner's
+      // own key (Anthropic BYOK), which is not declared zero-retention.
+      ...(policy.requireZdr ? { zdr: true } : {}),
       require_parameters: true,
     },
     // No `tools` key: the model cannot call anything. Plugins are switched off

@@ -7,6 +7,7 @@
 // which includes an empty sign-in allowlist that refuses everyone.
 
 import { z } from "zod";
+import { vendorOf } from "../openrouter/policy.ts";
 import {
   DEFAULT_CAPS,
   DEFAULT_EFFORTS,
@@ -21,6 +22,13 @@ import {
 const modelId = z
   .string()
   .regex(/^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._:-]*$/i, "must look like vendor/model");
+// The main server's tools exist to give a view from outside Claude's lab, so
+// none of its models may be Anthropic's. The pull-request reviewer
+// (pr-review/) has its own configuration.
+const outsideModelId = modelId.refine(
+  (id) => vendorOf(id) !== "anthropic",
+  "must come from a lab other than Anthropic: an Anthropic model is for the pull-request reviewer only",
+);
 const lensName = z.string().regex(/^[a-z][a-z0-9_]{0,39}$/, "lower-case letters, digits and underscores");
 const share = z.number().min(0).max(1);
 const effort = z.enum(["low", "medium", "high", "xhigh"]);
@@ -35,9 +43,9 @@ export const userConfigSchema = z.strictObject({
   region: z.enum(["global", "eu"]).default("global"),
   models: z
     .strictObject({
-      second: modelId.default(DEFAULT_MODELS.second),
-      chairman: modelId.default(DEFAULT_MODELS.chairman),
-      chairman_fallback: modelId.default(DEFAULT_MODELS.chairman_fallback),
+      second: outsideModelId.default(DEFAULT_MODELS.second),
+      chairman: outsideModelId.default(DEFAULT_MODELS.chairman),
+      chairman_fallback: outsideModelId.default(DEFAULT_MODELS.chairman_fallback),
     })
     .default({ ...DEFAULT_MODELS }),
   caps: z

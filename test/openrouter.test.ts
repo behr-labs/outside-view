@@ -73,8 +73,27 @@ describe("retention policy", () => {
       retention: "zdr",
       maxTokensParam: "max_completion_tokens",
       outputModes: ["native", "prompted"],
+      requireZdr: true,
     });
     expect(policyFor(OPENAI, "eu")?.providerTag).toBe("azure/eu");
+  });
+
+  it("pins Anthropic models to Anthropic, without demanding ZDR of a BYOK key", () => {
+    const policy = policyFor("anthropic/some-model", "global");
+    expect(policy?.providerTag).toBe("anthropic");
+    expect(policy?.retention).toBe("safety");
+    expect(policy?.requireZdr).toBe(false);
+    const { body } = buildRequest(
+      { ...request("anthropic/some-model") },
+      { ...deps(() => completion()), allowedModels: ["anthropic/some-model"] },
+    );
+    expect(body.provider).toEqual({
+      only: ["anthropic"],
+      order: ["anthropic"],
+      allow_fallbacks: false,
+      data_collection: "deny",
+      require_parameters: true,
+    });
   });
 
   it("pins Google models to Vertex, never AI Studio, as safety retention", () => {

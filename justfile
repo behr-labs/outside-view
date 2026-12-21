@@ -58,3 +58,22 @@ smoke:
 # Live check of the deployed server: sign-in, tool list, one background job end to end. Metadata only.
 live:
     node scripts/live.ts
+
+# Deploy the pull-request reviewer (a second Worker) from the committed code on main.
+pr-review-deploy:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ "$(git rev-parse --abbrev-ref HEAD)" != "main" ] || [ -n "$(git status --porcelain)" ]; then
+        echo "refusing to deploy: be on main with a clean tree (a deploy is a snapshot of a commit)" >&2
+        exit 1
+    fi
+    {{ wrangler }} deploy -c pr-review/wrangler.jsonc --var "COMMIT:$(git rev-parse HEAD)" < /dev/null | cat
+
+# Set the pull-request reviewer's five secrets, one hidden prompt each. Prints nothing.
+pr-review-secrets:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for name in OPENROUTER_API_KEY GITHUB_APP_ID GITHUB_APP_PRIVATE_KEY GITHUB_WEBHOOK_SECRET ALLOWED_ACCOUNT_IDS; do
+        echo "== $name"
+        {{ wrangler }} secret put "$name" -c pr-review/wrangler.jsonc
+    done
