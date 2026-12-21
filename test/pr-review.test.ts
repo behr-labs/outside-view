@@ -224,7 +224,9 @@ function env(privateKey: string): PrReviewEnv {
   };
 }
 
-function fakeNetwork(options: { headSha?: string; verdicts?: Record<string, string> } = {}): Call[] {
+function fakeNetwork(
+  options: { headSha?: string; baseRef?: string; verdicts?: Record<string, string> } = {},
+): Call[] {
   const calls: Call[] = [];
   prReviewRuntime.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -235,10 +237,17 @@ function fakeNetwork(options: { headSha?: string; verdicts?: Record<string, stri
       return Response.json({ token: "invented-installation-token" });
     }
     if (url.endsWith(`/repos/${REPO}/pulls/5`)) {
-      return Response.json({ state: "open", title: PR_TITLE, head: { sha: options.headSha ?? SHA } });
+      return Response.json({
+        state: "open",
+        title: PR_TITLE,
+        head: { sha: options.headSha ?? SHA },
+        base: { ref: options.baseRef ?? "main", repo: { default_branch: "main" } },
+      });
     }
-    if (url.includes(`/repos/${REPO}/pulls/5/files`)) {
-      return Response.json([{ filename: "tool.py", status: "modified", patch: `+${DIFF_MARKER}` }]);
+    if (url.includes(`/repos/${REPO}/compare/main...${SHA}`)) {
+      return Response.json({
+        files: [{ filename: "tool.py", status: "modified", patch: `+${DIFF_MARKER}` }],
+      });
     }
     if (url.endsWith(`/repos/${REPO}/check-runs`)) {
       return Response.json({ id: 31 });
@@ -306,6 +315,35 @@ describe("a review end to end, with a fake GitHub and a fake model provider", ()
     expect(result).toBe("stale");
     expect(calls.some((c) => c.url.includes("/check-runs"))).toBe(false);
     expect(calls.some((c) => c.url.startsWith("https://openrouter.ai/"))).toBe(false);
+  });
+});
+
+describe("what is reviewed against what", () => {
+  it("reviews the pinned commit against the default branch, never the pull request's live file list", async () => {
+    const calls = fakeNetwork();
+    await runReview(
+      { repo: REPO, number: 5, headSha: SHA, installationId: 99 },
+      env(await pkcs1Pem(await rsaPair())),
+    );
+    expect(calls.some((c) => c.url.includes("/pulls/5/files"))).toBe(false);
+    expect(calls.some((c) => c.url.includes(`/compare/main...${SHA}`))).toBe(true);
+  });
+
+  it("posts nothing for a pull request into another branch", async () => {
+    const calls = fakeNetwork({ baseRef: "feature" });
+    const result = await runReview(
+      { repo: REPO, number: 5, headSha: SHA, installationId: 99 },
+      env(await pkcs1Pem(await rsaPair())),
+    );
+    expect(result).toBe("stale");
+    expect(calls.some((c) => c.url.includes("/check-runs"))).toBe(false);
+  });
+
+  it("reviews again when a pull request is retargeted", () => {
+    const allowed = new Set([OWNER_ID]);
+    const edited = { ...prEvent({ action: "edited" }), changes: { base: { ref: { from: "feature" } } } };
+    expect(reviewRequestOf("pull_request", edited, allowed, APP_ID)).not.toBeNull();
+    expect(reviewRequestOf("pull_request", prEvent({ action: "edited" }), allowed, APP_ID)).toBeNull();
   });
 });
 

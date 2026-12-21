@@ -7,12 +7,13 @@ this App, and the review becomes a gate that the author of a change cannot post,
 
 ## What it does and does not see
 
-- Each model sees the changed files' diffs and nothing else: not the title, the description, the author or
+- Each model sees the diff between the default branch and the reviewed commit, pinned to that commit, and nothing else: not the title, the description, the author or
   the repository's instructions to agents. Those come from whoever wrote the change, and they are where a
   reviewer is most easily talked round.
 - The check passes only when both models answered in the fixed shape and both said `pass`. A block from
-  either, an unusable answer, a binary file, more than 300 files or more than 150,000 characters of diff
+  either, an unusable answer, a binary file, 300 files or more, or more than 150,000 characters of diff
   fails it; the owner then decides, and can press Re-run.
+- Only pull requests into the default branch are reviewed, always against it: a pass earned against another base would follow the commit, so none is posted.
 - Model text in the check is reduced to plain words: no links, images, markup or mentions.
 - What is stored: for each pull request, the latest review request (repository, number, commit,
   installation ID) until its review starts. The diff, the answers and the tokens are in memory only.

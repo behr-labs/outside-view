@@ -149,6 +149,10 @@ export async function installationToken(
 export interface PullRequestState {
   readonly headSha: string;
   readonly state: string;
+  /** The branch the pull request merges into. */
+  readonly baseRef: string;
+  /** The repository's default branch: the only base this reviewer reviews against. */
+  readonly defaultBranch: string;
 }
 
 export async function pullRequest(
@@ -159,12 +163,21 @@ export async function pullRequest(
 ): Promise<PullRequestState> {
   const reply = (await call(deps, "the pull request", `/repos/${repo}/pulls/${number}`, token)) as {
     head?: { sha?: unknown };
+    base?: { ref?: unknown; repo?: { default_branch?: unknown } };
     state?: unknown;
   };
-  if (typeof reply.head?.sha !== "string" || typeof reply.state !== "string") {
+  const headSha = reply.head?.sha;
+  const baseRef = reply.base?.ref;
+  const defaultBranch = reply.base?.repo?.default_branch;
+  if (
+    typeof headSha !== "string" ||
+    typeof reply.state !== "string" ||
+    typeof baseRef !== "string" ||
+    typeof defaultBranch !== "string"
+  ) {
     throw new GitHubError("the pull request", 200);
   }
-  return { headSha: reply.head.sha, state: reply.state };
+  return { headSha, state: reply.state, baseRef, defaultBranch };
 }
 
 export interface ChangedFile {
@@ -174,46 +187,45 @@ export interface ChangedFile {
   readonly patch: string | null;
 }
 
-/** Files GitHub lists for one pull request at most. Past this, the review refuses. */
-export const MAX_FILES = 300;
+/** Files one review takes at most. GitHub's compare lists 300; at that count the list may be cut short. */
+export const MAX_FILES = 299;
 
-/** The files a pull request changes, every page. Returns null when there are more than `MAX_FILES`. */
+/**
+ * The files changed between the default branch and one commit, pinned to that
+ * commit: what a squash merge of it would bring in. Not the pull request's
+ * file list, which follows whatever its head is when asked. Returns null when
+ * there are more files than one review takes.
+ */
 export async function changedFiles(
   deps: GitHubDeps,
   token: string,
   repo: string,
-  number: number,
+  defaultBranch: string,
+  headSha: string,
 ): Promise<ChangedFile[] | null> {
-  const files: ChangedFile[] = [];
-  for (let page = 1; page <= MAX_FILES / 100 + 1; page += 1) {
-    const reply = (await call(
-      deps,
-      "the changed files",
-      `/repos/${repo}/pulls/${number}/files?per_page=100&page=${page}`,
-      token,
-    )) as unknown[];
-    if (!Array.isArray(reply)) {
+  const reply = (await call(
+    deps,
+    "the changed files",
+    `/repos/${repo}/compare/${encodeURIComponent(defaultBranch)}...${headSha}?per_page=1`,
+    token,
+  )) as { files?: unknown };
+  if (!Array.isArray(reply.files)) {
+    throw new GitHubError("the changed files", 200);
+  }
+  if (reply.files.length > MAX_FILES) {
+    return null;
+  }
+  return reply.files.map((item) => {
+    const file = item as { filename?: unknown; status?: unknown; patch?: unknown };
+    if (typeof file.filename !== "string" || typeof file.status !== "string") {
       throw new GitHubError("the changed files", 200);
     }
-    for (const item of reply) {
-      const file = item as { filename?: unknown; status?: unknown; patch?: unknown };
-      if (typeof file.filename !== "string" || typeof file.status !== "string") {
-        throw new GitHubError("the changed files", 200);
-      }
-      files.push({
-        filename: file.filename,
-        status: file.status,
-        patch: typeof file.patch === "string" ? file.patch : null,
-      });
-    }
-    if (files.length > MAX_FILES) {
-      return null;
-    }
-    if (reply.length < 100) {
-      return files;
-    }
-  }
-  return null;
+    return {
+      filename: file.filename,
+      status: file.status,
+      patch: typeof file.patch === "string" ? file.patch : null,
+    };
+  });
 }
 
 export interface CheckOutput {

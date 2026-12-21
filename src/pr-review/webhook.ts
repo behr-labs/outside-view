@@ -92,6 +92,8 @@ export function reviewRequestOf(
     repository?: { full_name?: unknown; owner?: { id?: unknown } };
     installation?: { id?: unknown };
     pull_request?: { number?: unknown; head?: { sha?: unknown } };
+    /** On an "edited" action: what changed. A new base means a new review. */
+    changes?: { base?: unknown };
     check_run?: {
       name?: unknown;
       head_sha?: unknown;
@@ -110,7 +112,12 @@ export function reviewRequestOf(
   }
   let number: number | null = null;
   let headSha: unknown;
-  if (event === "pull_request" && typeof body.action === "string" && PR_ACTIONS.has(body.action)) {
+  const retargeted = body.action === "edited" && body.changes?.base !== undefined;
+  if (
+    event === "pull_request" &&
+    typeof body.action === "string" &&
+    (PR_ACTIONS.has(body.action) || retargeted)
+  ) {
     number = positiveInt(body.pull_request?.number);
     headSha = body.pull_request?.head?.sha;
   } else if (

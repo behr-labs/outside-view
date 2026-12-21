@@ -46,9 +46,17 @@ export async function runReview(request: ReviewRequest, env: PrReviewEnv): Promi
     // Closed, or a newer commit was pushed: its own event reviews that one.
     return "stale";
   }
+  if (pr.baseRef !== pr.defaultBranch) {
+    // Only a change into the default branch is reviewed, and always against it.
+    // A pass earned against another base would follow the commit to a pull
+    // request into the default branch, so none is posted at all.
+    return "stale";
+  }
   const checkId = await startCheck(deps, token, request.repo, request.headSha);
   try {
-    const files = await changedFiles(deps, token, request.repo, request.number);
+    // Pinned to the reviewed commit, against the default branch: a push made
+    // while this runs cannot change what is reviewed.
+    const files = await changedFiles(deps, token, request.repo, pr.defaultBranch, request.headSha);
     const diff = files === null ? { refused: "the change touches too many files" } : diffText(files);
     if ("refused" in diff) {
       await finishCheck(deps, token, request.repo, checkId, "failure", refusedOutput(diff.refused));
