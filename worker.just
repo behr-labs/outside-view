@@ -1,4 +1,4 @@
-# Template release v1.0.20. Written by Copier: the release this file came from.
+# Template release v1.0.21. Written by Copier: the release this file came from.
 # Template-owned. The verbs every Worker has: check, dev, deploy and upgrade. The repo's own `justfile` imports
 # this file and adds its own recipes; a recipe there with the same name as one here replaces it (with
 # `set allow-duplicate-recipes`). Settings live here, so the repo's file sets none.
@@ -13,8 +13,9 @@ export WRANGLER_SEND_METRICS := "false"
 
 wrangler := "npx --no-install wrangler"
 
-# Biome, tsc, Vitest. Run before declaring anything done; every commit on main passes it.
+# Leftover merge-conflict lines, Biome, tsc, Vitest. Run before declaring anything done; every commit on main passes it.
 check:
+    prek run check-merge-conflict --all-files --stage manual
     npx --no-install biome check .
     npx --no-install tsc --noEmit
     npx --no-install vitest run
