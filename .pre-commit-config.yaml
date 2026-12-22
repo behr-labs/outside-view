@@ -49,3 +49,8 @@ repos:
         exclude: '^worker-configuration\.d\.ts$'
       - id: check-added-large-files
         stages: [pre-commit]
+      # Lines that `copier update` leaves where it could not merge a file. --assume-in-merge looks for them
+      # always, not only while git is merging. `just check` runs it too.
+      - id: check-merge-conflict
+        args: [--assume-in-merge]
+        stages: [pre-commit, manual]
