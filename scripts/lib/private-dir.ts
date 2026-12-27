@@ -1,6 +1,6 @@
 // Where this machine keeps outside-view's private files: secrets.json (secret
-// references), config.json (the USER_CONFIG settings) and terms.txt (the
-// private-terms list). They sit outside the repo, so a worktree or a fresh
+// references), access.json (who may sign in), config.json (the USER_CONFIG
+// settings) and terms.txt (the private-terms list). They sit outside the repo, so a worktree or a fresh
 // clone finds them too, and they are never tracked here.
 //
 // The folder is $XDG_CONFIG_HOME/outside-view, or ~/.config/outside-view when

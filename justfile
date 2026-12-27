@@ -4,7 +4,7 @@
 # check, dev and upgrade, the shell, `wrangler` and WRANGLER_SEND_METRICS=false
 # come from worker.just, which is template-owned. The recipes below are this
 # repo's own. deploy replaces the kind's: this one also applies D1 migrations
-# and prints the values a sign-in app needs.
+# and prints how to connect.
 
 set allow-duplicate-recipes
 
@@ -34,14 +34,13 @@ setup:
 deploy:
     node scripts/deploy.ts
 
-# Set the Worker secrets. Prints nothing.
+# Set the model provider's key as a Worker secret. Prints nothing.
 secrets:
     node scripts/secrets.ts
 
-# Create an OAuth client for an app (claude, claude-code or live), print its client ID and save it for
-# `just deploy` to print. With an existing ID, save that one and make no client.
-client app="claude" id="":
-    node scripts/client.ts {{ quote(app) }} {{ quote(id) }}
+# Validate the file that says who may sign in and upload it as the ACCESS_CONFIG secret.
+access file="":
+    node scripts/access.ts {{ quote(file) }}
 
 # Validate a config file and upload it as the USER_CONFIG secret.
 config file="":

@@ -3,9 +3,10 @@
 // the result sent to a port on this computer. Pure: no network, no files, so
 // it can be unit tested.
 //
-// The check gets no way in of its own. It signs in through the consent page
-// and GitHub like any client, as an account on the allowlist, and what it is
-// given is kept in memory for one run and revoked at the end.
+// Cloudflare Access is the OAuth server. The check gets no way in of its own:
+// it finds Access's addresses through the deployed server, registers itself as
+// a client for one run, as Claude Code does, and signs in as an account on the
+// allowlist. What it is given is kept in memory and revoked at the end.
 
 /** A random value as unpadded base64url. */
 export function randomToken(bytes = 32): string {
@@ -26,17 +27,27 @@ export async function challengeFor(verifier: string): Promise<string> {
   );
 }
 
+/**
+ * A PKCE verifier whose challenge starts with a letter or a digit. Cloudflare's
+ * documentation says a challenge that starts with "-" or "_" can be misread.
+ */
+export async function newVerifier(make: () => string = () => randomToken(48)): Promise<string> {
+  for (;;) {
+    const verifier = make();
+    if (/^[A-Za-z0-9]/.test(await challengeFor(verifier))) {
+      return verifier;
+    }
+  }
+}
+
 /** Raised for an address the check will not send a sign-in to. The message is fixed text. */
 export class ServerAddressError extends Error {
   override readonly name = "ServerAddressError";
 }
 
-const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
-
 /**
  * The server's origin, from the address the deployer gave. Only the origin is
- * kept. HTTPS is required, except for a server on this computer (`just dev`):
- * the sign-in's result and the token travel to this address.
+ * kept. HTTPS is required: the token travels to this address.
  */
 export function serverOrigin(text: string): string {
   let url: URL;
@@ -48,15 +59,87 @@ export function serverOrigin(text: string): string {
   if (url.username !== "" || url.password !== "") {
     throw new ServerAddressError("the server's address must not hold a user name or password");
   }
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname))) {
+  if (url.protocol !== "https:") {
     throw new ServerAddressError("the server's address must start with https://");
   }
   return url.origin;
 }
 
+/** Where the server publishes the addresses of its OAuth server. */
+export const METADATA_PATH = "/.well-known/oauth-authorization-server";
+
+/** Access's own addresses. */
+export interface Endpoints {
+  readonly authorize: string;
+  readonly token: string;
+  readonly register: string;
+  readonly revoke: string;
+}
+
+/**
+ * Reads them from the published metadata. An address is taken only if it is
+ * HTTPS on Cloudflare Access's own domain or on the server itself, so a server
+ * that is not what it should be cannot send the sign-in anywhere else. Null
+ * unless all four are there.
+ */
+export function readEndpoints(body: unknown, origin: string): Endpoints | null {
+  if (typeof body !== "object" || body === null) {
+    return null;
+  }
+  const published = body as Record<string, unknown>;
+  const address = (name: string): string | undefined => {
+    const value = published[name];
+    if (typeof value !== "string") {
+      return undefined;
+    }
+    try {
+      const url = new URL(value);
+      const trusted = url.origin === origin || url.hostname.endsWith(".cloudflareaccess.com");
+      return trusted &&
+        url.protocol === "https:" &&
+        url.port === "" &&
+        url.username === "" &&
+        url.password === ""
+        ? url.href
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const authorize = address("authorization_endpoint");
+  const token = address("token_endpoint");
+  const register = address("registration_endpoint");
+  const revoke = address("revocation_endpoint");
+  return authorize === undefined || token === undefined || register === undefined || revoke === undefined
+    ? null
+    : { authorize, token, register, revoke };
+}
+
+/** The body that registers this run as a client: public, with no secret, and only this computer's port. */
+export function registrationRequest(redirectUri: string): Record<string, unknown> {
+  return {
+    client_name: "outside-view live check",
+    redirect_uris: [redirectUri],
+    grant_types: ["authorization_code", "refresh_token"],
+    response_types: ["code"],
+    token_endpoint_auth_method: "none",
+  };
+}
+
+/** The client ID in the reply to a registration. Null for anything else. */
+export function readClientId(body: unknown): string | null {
+  if (typeof body !== "object" || body === null || !("client_id" in body)) {
+    return null;
+  }
+  const id = body.client_id;
+  return typeof id === "string" && /^[\x21-\x7e]{1,512}$/.test(id) ? id : null;
+}
+
 export interface SignIn {
   /** The server's origin, from `serverOrigin`. */
   readonly origin: string;
+  /** Access's sign-in address, from `readEndpoints`. */
+  readonly authorize: string;
   readonly clientId: string;
   /** Where this computer listens for the result: http://127.0.0.1:<port>/callback. */
   readonly redirectUri: string;
@@ -67,7 +150,8 @@ export interface SignIn {
 
 /** The address to open in a browser. It carries no secret: the verifier stays here. */
 export async function authorizeUrl(signIn: SignIn): Promise<string> {
-  const query = new URLSearchParams({
+  const url = new URL(signIn.authorize);
+  for (const [name, value] of Object.entries({
     response_type: "code",
     client_id: signIn.clientId,
     redirect_uri: signIn.redirectUri,
@@ -75,8 +159,10 @@ export async function authorizeUrl(signIn: SignIn): Promise<string> {
     code_challenge: await challengeFor(signIn.verifier),
     code_challenge_method: "S256",
     resource: `${signIn.origin}/mcp`,
-  });
-  return `${signIn.origin}/authorize?${query}`;
+  })) {
+    url.searchParams.set(name, value);
+  }
+  return url.href;
 }
 
 export type Callback =
@@ -124,7 +210,7 @@ export function readCallback(requestUrl: string, state: string): Callback {
   return { kind: "code", code };
 }
 
-/** The form that exchanges the code for tokens. Sent to the server's /token, in the body. */
+/** The form that exchanges the code for tokens. Sent to Access's token address, in the body. */
 export function tokenRequest(signIn: SignIn, code: string): URLSearchParams {
   return new URLSearchParams({
     grant_type: "authorization_code",
@@ -158,17 +244,12 @@ export function readTokens(body: unknown): Tokens | null {
   };
 }
 
-/**
- * The form that ends the sign-in. Given the refresh token, the server deletes
- * the grant and every token issued under it; given only an access token, that
- * token.
- */
-export function revocationRequest(clientId: string, tokens: Tokens): URLSearchParams {
-  return tokens.refreshToken === undefined
-    ? new URLSearchParams({ token: tokens.accessToken, token_type_hint: "access_token", client_id: clientId })
-    : new URLSearchParams({
-        token: tokens.refreshToken,
-        token_type_hint: "refresh_token",
-        client_id: clientId,
-      });
+/** The forms that end the sign-in: the refresh token first, which can renew it, then the access token. */
+export function revocationRequests(clientId: string, tokens: Tokens): readonly URLSearchParams[] {
+  const form = (token: string, hint: string) =>
+    new URLSearchParams({ token, token_type_hint: hint, client_id: clientId });
+  return [
+    ...(tokens.refreshToken === undefined ? [] : [form(tokens.refreshToken, "refresh_token")]),
+    form(tokens.accessToken, "access_token"),
+  ];
 }

@@ -9,7 +9,7 @@
 import { loadReferences, readReference } from "./lib/references.ts";
 import { capture, fail, interactive, WRANGLER } from "./lib/run.ts";
 
-const PROVIDED = ["OPENROUTER_API_KEY", "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET"] as const;
+const PROVIDED = ["OPENROUTER_API_KEY"] as const;
 
 function put(name: string, value: string): void {
   const result = capture([...WRANGLER, "secret", "put", name], value);

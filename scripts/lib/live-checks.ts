@@ -261,43 +261,55 @@ export function withAnotherKey(ticket: string): string {
   return forged;
 }
 
-/** GET /health answers without a sign-in, and says which commit is deployed. */
-export async function checkHealth(deps: LiveDeps): Promise<{ ok: boolean; commit: string | undefined }> {
-  let commit: string | undefined;
-  const ok = await attempt(deps, "the server answers", async () => {
-    const response = await deps.http("/health", { method: "GET" });
-    if (response.status !== 200) {
-      throw new Failed(`/health answered HTTP ${response.status}: is this the server's address?`);
-    }
-    let body: unknown;
-    try {
-      body = await response.json();
-    } catch {
-      body = undefined;
-    }
-    if (!isRecord(body) || typeof body.name !== "string" || typeof body.commit !== "string") {
-      throw new Failed("/health did not answer as this server does: is this the server's address?");
-    }
-    commit = /^[0-9a-f]{7,64}$/.test(body.commit) ? body.commit : undefined;
-    return {
-      version: typeof body.version === "string" ? body.version.slice(0, 40) : null,
-      commit: commit ?? null,
-    };
-  });
-  return { ok, commit };
+/** The addresses a stranger might try: the tools, one nobody serves, and the public check earlier versions had. */
+export const CLOSED = ["/mcp", "/", "/health"] as const;
+
+/** True if a reply is Cloudflare Access turning a stranger away: a 401, or its own sign-in page. */
+function turnedAwayByAccess(response: Response): boolean {
+  if (response.status === 401) {
+    return true;
+  }
+  if (response.status < 300 || response.status > 399) {
+    return false;
+  }
+  try {
+    const target = new URL(response.headers.get("location") ?? "");
+    return target.protocol === "https:" && target.hostname.endsWith(".cloudflareaccess.com");
+  } catch {
+    return false;
+  }
 }
 
-/** A request with no sign-in is turned away. */
-export function checkSignInRequired(deps: LiveDeps): Promise<boolean> {
-  return attempt(deps, "a call without sign-in is refused", async () => {
-    const response = await deps.http("/mcp", {
-      method: "POST",
-      headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
-    });
-    await response.body?.cancel();
-    if (response.status !== 401) {
-      throw new Failed(`a call with no sign-in was answered HTTP ${response.status}, not 401`);
+/**
+ * Nobody gets an answer from this server's own code without a sign-in. The
+ * code refuses a stranger too (HTTP 403), but a reply of its own means that
+ * Access is not in front of it, so that is a failure here.
+ */
+export function checkStrangers(deps: LiveDeps): Promise<boolean> {
+  return attempt(deps, "a stranger is turned away before the server's code runs", async () => {
+    for (const path of CLOSED) {
+      for (const method of path === "/mcp" ? ["POST", "GET"] : ["GET"]) {
+        const response = await deps.http(path, {
+          method,
+          redirect: "manual",
+          ...(method === "POST"
+            ? {
+                headers: {
+                  "content-type": "application/json",
+                  accept: "application/json, text/event-stream",
+                },
+                body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+              }
+            : {}),
+        });
+        await response.body?.cancel();
+        if (!turnedAwayByAccess(response)) {
+          throw new Failed(
+            `${method} ${path} with no sign-in was answered HTTP ${response.status}: ` +
+              "is Cloudflare Access in front of the whole Worker, and is this its address?",
+          );
+        }
+      }
     }
     return {};
   });
@@ -329,12 +341,16 @@ interface JobCounts {
   readonly lost: number;
 }
 
-async function jobCounts(session: Session): Promise<JobCounts> {
+async function readStats(session: Session): Promise<Record<string, unknown>> {
   const reply = await callTool(session, "stats", {});
   if (reply.isError) {
     throw new Failed(`stats failed (${codeOf(reply)}): is the call log's migration applied?`);
   }
-  const background = reply.payload.background;
+  return reply.payload;
+}
+
+function jobCounts(stats: Record<string, unknown>): JobCounts {
+  const { background } = stats;
   if (
     !isRecord(background) ||
     typeof background.jobs !== "number" ||
@@ -354,8 +370,9 @@ const START_HINTS: Readonly<Record<string, string>> = {
 /**
  * The checks that need a sign-in: the tool list, then one background job from
  * start to erasure. `token` is an access token for an account on the allowlist.
+ * Returns the commit the server says it runs, if it says one.
  */
-export async function checkSignedIn(deps: LiveDeps, token: string): Promise<void> {
+export async function checkSignedIn(deps: LiveDeps, token: string): Promise<string | undefined> {
   const session: Session = { deps, token, requests: 0 };
 
   await attempt(deps, "the tool list has get_review and `background`", async () => {
@@ -384,11 +401,22 @@ export async function checkSignedIn(deps: LiveDeps, token: string): Promise<void
   // Read before the job, so the last check can tell that this job was logged.
   let before: JobCounts | undefined;
   let beforeProblem = "the job log could not be read before the job";
-  try {
-    before = await jobCounts(session);
-  } catch (error) {
-    beforeProblem = problemOf(error);
-  }
+  let commit: string | undefined;
+  await attempt(deps, "stats says which version is running", async () => {
+    const stats = await readStats(session);
+    try {
+      before = jobCounts(stats);
+    } catch (error) {
+      beforeProblem = problemOf(error);
+    }
+    const { server } = stats;
+    if (!isRecord(server) || typeof server.version !== "string") {
+      throw new Failed("stats does not say which version is running: is this deploy the newest code?");
+    }
+    commit =
+      typeof server.commit === "string" && /^[0-9a-f]{7,64}$/.test(server.commit) ? server.commit : undefined;
+    return { version: server.version.slice(0, 40), commit: commit ?? null };
+  });
 
   let ticket = "";
   let budgetMs = 0;
@@ -425,7 +453,7 @@ export async function checkSignedIn(deps: LiveDeps, token: string): Promise<void
     ]) {
       notRun(deps, check, "no job was started");
     }
-    return;
+    return commit;
   }
 
   let collectedAt = 0;
@@ -529,7 +557,7 @@ export async function checkSignedIn(deps: LiveDeps, token: string): Promise<void
     if (before === undefined) {
       throw new Failed(beforeProblem);
     }
-    const after = await jobCounts(session);
+    const after = jobCounts(await readStats(session));
     if (after.jobs < before.jobs + 1) {
       throw new Failed("the log does not show the job: is the newest migration applied?");
     }
@@ -541,4 +569,5 @@ export async function checkSignedIn(deps: LiveDeps, token: string): Promise<void
     }
     return { jobs_logged: after.jobs, lost_jobs: after.lost };
   });
+  return commit;
 }

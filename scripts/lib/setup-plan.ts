@@ -1,8 +1,8 @@
 // The decisions `just setup` makes, apart from the commands it runs. Pure, so
 // they can be tested without a terminal, a network or a Cloudflare account.
 
-/** The secrets a deployment cannot work without, in the order scripts/secrets.ts asks for them. */
-export const REQUIRED_SECRETS = ["OPENROUTER_API_KEY", "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET"] as const;
+/** The secrets a deployment cannot work without that scripts/secrets.ts asks for. */
+export const REQUIRED_SECRETS = ["OPENROUTER_API_KEY"] as const;
 
 export const MIN_NODE_MAJOR = 24;
 
@@ -45,74 +45,20 @@ export function missingSecrets(present: readonly string[] | undefined): readonly
   return REQUIRED_SECRETS.filter((name) => !present.includes(name));
 }
 
-export type Account =
-  | { readonly kind: "id"; readonly id: number }
-  | { readonly kind: "login"; readonly login: string }
-  | { readonly kind: "invalid" };
-
-// GitHub's own rule for a login: letters, digits and single hyphens, not at either end, at most 39.
-const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
-const NUMERIC_ID = /^[1-9][0-9]{0,14}$/;
-
 /**
- * What the person typed when asked for their GitHub account: the numeric user
- * ID itself, or a login to look the ID up from. A leading "@" is accepted.
- * A login made only of digits is read as an ID; type "@123" to mean the login.
+ * The file that lets one person sign in, from what they typed: the Access
+ * application's audience tag and the address they sign in with. Undefined if
+ * the Worker would not accept it, so the question is asked again. It keeps to
+ * the Worker's own rules (src/config/schema.ts) without importing them, because
+ * setup has to start, and say so, before the dependencies are installed.
  */
-export function readAccount(typed: string): Account {
-  const text = typed.trim();
-  if (NUMERIC_ID.test(text)) {
-    return { kind: "id", id: Number(text) };
-  }
-  const login = text.startsWith("@") ? text.slice(1) : text;
-  return LOGIN.test(login) ? { kind: "login", login } : { kind: "invalid" };
-}
-
-/** Where GitHub's public API describes one account. The login is validated first, so it needs no escaping. */
-export function accountUrl(login: string): string {
-  if (!LOGIN.test(login)) {
-    throw new Error("not a GitHub login");
-  }
-  return `https://api.github.com/users/${login}`;
-}
-
-/** Where GitHub's public API describes the account with this numeric ID. */
-export function accountByIdUrl(id: number): string {
-  if (!Number.isSafeInteger(id) || id <= 0) {
-    throw new Error("not a GitHub user ID");
-  }
-  return `https://api.github.com/user/${id}`;
-}
-
-export interface FoundAccount {
-  readonly id: number;
-  readonly login: string;
-}
-
-/**
- * The account in GitHub's reply. Undefined unless it is a person's account
- * with a positive whole-number ID: an organisation cannot sign in.
- */
-export function foundAccount(body: unknown): FoundAccount | undefined {
-  if (typeof body !== "object" || body === null) {
+export function accessConfigText(typedAud: string, typedEmail: string): string | undefined {
+  const aud = typedAud.trim().toLowerCase();
+  const email = typedEmail.trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(aud) || !/^(?=[\x21-\x7e]+$)[^@*]+@[^@*]+$/.test(email)) {
     return undefined;
   }
-  const { id, login, type } = body as Record<string, unknown>;
-  if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) {
-    return undefined;
-  }
-  if (typeof login !== "string" || !LOGIN.test(login) || type !== "User") {
-    return undefined;
-  }
-  return { id, login };
-}
-
-/** The smallest configuration that lets one account sign in. Every other setting keeps its default. */
-export function firstConfigText(id: number): string {
-  if (!Number.isSafeInteger(id) || id <= 0) {
-    throw new Error("not a GitHub user ID");
-  }
-  return `${JSON.stringify({ allowed_github_ids: [id] }, null, 2)}\n`;
+  return `${JSON.stringify({ aud, allowed_emails: [email] }, null, 2)}\n`;
 }
 
 /** A yes-or-no answer. Empty takes the default; anything unclear is undefined, so the question is asked again. */
@@ -134,8 +80,6 @@ export interface DeployRecord {
   readonly commit: string;
   readonly workerUrl: string;
   readonly connectorUrl: string;
-  readonly appName: string;
-  readonly callbackUrl: string;
 }
 
 /** What scripts/deploy.ts wrote to deploy.json, or undefined if the text is not that. */
@@ -149,34 +93,18 @@ export function readDeployRecord(text: string): DeployRecord | undefined {
   if (typeof parsed !== "object" || parsed === null) {
     return undefined;
   }
-  const {
-    commit,
-    worker_url: workerUrl,
-    connector_url: connectorUrl,
-    github_oauth_app: app,
-  } = parsed as Record<string, unknown>;
-  if (typeof app !== "object" || app === null) {
+  const { commit, worker_url: workerUrl, connector_url: connectorUrl } = parsed as Record<string, unknown>;
+  if (
+    typeof commit !== "string" ||
+    commit === "" ||
+    typeof workerUrl !== "string" ||
+    !workerUrl.startsWith("https://") ||
+    typeof connectorUrl !== "string" ||
+    connectorUrl === ""
+  ) {
     return undefined;
   }
-  const { application_name: appName, authorization_callback_url: callbackUrl } = app as Record<
-    string,
-    unknown
-  >;
-  const values = [commit, workerUrl, connectorUrl, appName, callbackUrl];
-  if (!values.every((value): value is string => typeof value === "string" && value !== "")) {
-    return undefined;
-  }
-  const [a, b, c, d, e] = values as string[];
-  if (!/^https:\/\//.test(b ?? "")) {
-    return undefined;
-  }
-  return {
-    commit: a ?? "",
-    workerUrl: b ?? "",
-    connectorUrl: c ?? "",
-    appName: d ?? "",
-    callbackUrl: e ?? "",
-  };
+  return { commit, workerUrl, connectorUrl };
 }
 
 /** True if `record` is a deploy of `commit`, so the deploy step has nothing to do. */
