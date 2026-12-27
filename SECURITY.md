@@ -34,11 +34,16 @@ a report that it is worse than described is still welcome.
 
 Known and accepted:
 
-- Anyone who knows a deployment's address can use up the day's requests on
-  Cloudflare's free plan. Requests from callers who have not signed in store
-  nothing, but they count.
-- A sign-in in progress is held in cookies that expire in the browser after
-  ten minutes. The server keeps no record of it, so it cannot end one early.
+- The sign-in is Cloudflare Access, set up in the Cloudflare dashboard. The
+  Worker cannot see those settings. It makes its own check of the application
+  and the person on every request, and `just live` checks that a stranger is
+  refused. The Worker takes Access's word for who signed in, so the sign-in is
+  as strong as the weakest method the application allows. Allow one, with a
+  second factor.
+- Access has to allow localhost and loopback clients for Claude Code and
+  `just live`. Any program on a computer can then ask to be let in; it still
+  needs a listed person to allow it. While your browser is signed in to Access,
+  that is one click and no new sign-in, so read the page before you allow.
 - A background job that the platform stops is lost: nothing is stored that
   it could be resumed from, and the call has to be made again.
 - The limit on background jobs per account is checked before a job starts,
@@ -51,8 +56,6 @@ Known and accepted:
   Cloudflare's point-in-time recovery may be able to restore that storage
   for up to 30 days, to someone who controls the Cloudflare account. What it
   would restore is ciphertext, and a check value, without the key.
-- A client created with `just client` has no secret. Its ID is not a secret
-  either: signing in still needs an allowlisted GitHub account.
 
 ## Supported versions
 
