@@ -32,8 +32,8 @@ function now(): string {
 
 /**
  * A stable key for who started a job, so that their running jobs can be
- * counted. A plain hash of the account ID: a pseudonym, not a secret. Someone
- * who can read the log and try account IDs can tell which jobs one account
+ * counted. A plain hash of the caller's address: a pseudonym, not a secret. Someone
+ * who can read the log and try addresses can tell which jobs one account
  * started. The log holds no content for that to lead to.
  */
 export async function ownerKey(principal: string): Promise<string> {

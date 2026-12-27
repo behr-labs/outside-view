@@ -1,11 +1,10 @@
 // The live check (scripts/live.ts), run here against the Worker's own code:
-// the same sign-in requests and the same checks, with the network, the clock
-// and the model provider replaced. Everything is invented.
+// the same checks, with the network, the clock, the model provider and
+// Cloudflare Access replaced. Everything is invented.
 
 import { abortAllDurableObjects, listDurableObjectIds, runDurableObjectAlarm } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { CLIENT_PRESETS } from "../scripts/lib/client-record.ts";
 import {
   type CheckResult,
   checkHealth,
@@ -29,28 +28,17 @@ import {
   ServerAddressError,
   type SignIn,
   serverOrigin,
-  type Tokens,
   tokenRequest,
 } from "../scripts/lib/live-oauth.ts";
-import { s256 } from "../src/github.ts";
 import { COLLECTED_GRACE_MS, jobRuntime } from "../src/jobs/job.ts";
 import { parseTicket } from "../src/jobs/seal.ts";
-import {
-  ALLOWED_ID,
-  call,
-  cookieHeader,
-  createClient,
-  decide,
-  makeWorld,
-  migrate,
-  ORIGIN,
-  type World,
-} from "./helpers.ts";
+import { call, makeWorld, migrate, ORIGIN, signedIn, type World } from "./helpers.ts";
 
 const MARK = "INVENTED";
 const ANSWER =
   `${MARK}-ANSWER two smaller ovens. If one fails the bakery keeps trading, and different ` +
   "products can bake at different temperatures at the same time.";
+const TOKEN = "invented-access-token";
 const REDIRECT = "http://127.0.0.1:49152/callback";
 const CHECKS = [
   "the tool list has get_review and `background`",
@@ -97,6 +85,8 @@ interface Run {
   readonly notes: string[];
   /** Every request body the checks sent, as text. */
   readonly sent: string[];
+  /** Ends the sign-in, as a revocation at Access does. */
+  readonly signOut: () => void;
 }
 
 /** The check's surroundings: requests go to the Worker's code, and a long sleep lets erasures fall due. */
@@ -105,14 +95,21 @@ function runFor(world: World, options: { erase?: boolean; http?: (real: Http) =>
   const notes: string[] = [];
   const sent: string[] = [];
   let skipped = 0;
-  const real: Http = (path, init) => {
+  let open = true;
+  // Access's part: no valid token, and none of the Worker's code runs.
+  const real: Http = async (path, init) => {
     sent.push(typeof init.body === "string" ? init.body : "");
-    return call(world, path, init);
+    return open && new Headers(init.headers).get("authorization") === `Bearer ${TOKEN}`
+      ? call(world, path, init, signedIn())
+      : new Response(null, { status: 401, headers: { "www-authenticate": "Bearer" } });
   };
   return {
     results,
     notes,
     sent,
+    signOut: () => {
+      open = false;
+    },
     deps: {
       http: options.http === undefined ? real : options.http(real),
       sleep: async (ms) => {
@@ -128,62 +125,13 @@ function runFor(world: World, options: { erase?: boolean; http?: (real: Http) =>
   };
 }
 
-/** Signs in the way scripts/live.ts does, with its own requests, and a person's part played by the test. */
-async function signInAsTheCheck(world: World): Promise<{ clientId: string; tokens: Tokens }> {
-  const preset = CLIENT_PRESETS.live;
-  if (preset === undefined) {
-    throw new Error("the live preset is missing");
-  }
-  const client = await createClient(world, preset);
-  const request: SignIn = {
-    origin: ORIGIN,
-    clientId: client.clientId,
-    redirectUri: REDIRECT,
-    state: "invented-state-0001",
-    verifier: "invented-verifier-".padEnd(64, "v"),
-  };
-  const path = (await authorizeUrl(request)).slice(ORIGIN.length);
-  const page = await call(world, path);
-  expect(page.status).toBe(200);
-  const html = await page.text();
-  expect(html).toContain("an app on your computer");
-  const consent = {
-    path,
-    page,
-    html,
-    token: /name="token" value="([^"]+)"/.exec(html)?.[1] ?? "",
-    cookies: cookieHeader([page]),
-  };
-  const toGitHub = await decide(world, consent, "approve");
-  const githubState = new URL(toGitHub.headers.get("location") ?? "").searchParams.get("state") ?? "";
-  const back = await call(world, `/callback?code=test-github-code&state=${encodeURIComponent(githubState)}`, {
-    headers: { cookie: cookieHeader([page, toGitHub]) },
-  });
-  const location = back.headers.get("location") ?? "";
-  expect(location.startsWith(`${REDIRECT}?`)).toBe(true);
-  const callback = readCallback(location.slice("http://127.0.0.1:49152".length), request.state);
-  if (callback.kind !== "code") {
-    throw new Error(`the sign-in came back as ${callback.kind}`);
-  }
-  const response = await call(world, "/token", {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: tokenRequest(request, callback.code).toString(),
-  });
-  const tokens = readTokens(await response.json());
-  if (tokens === null) {
-    throw new Error(`token exchange failed: ${response.status}`);
-  }
-  return { clientId: client.clientId, tokens };
-}
-
 describe("the live check, against the Worker's own code", () => {
   const realFetch = jobRuntime.fetch;
   let world: World;
 
   beforeEach(async () => {
     await migrate(env.DB);
-    world = makeWorld({ allowed_github_ids: [ALLOWED_ID] });
+    world = makeWorld();
     world.modelReply = modelAnswers;
     jobRuntime.fetch = world.fetch;
   });
@@ -195,15 +143,10 @@ describe("the live check, against the Worker's own code", () => {
 
   it("passes every check on a healthy server, and reports no content, ticket or token", async () => {
     const run = runFor(world);
-    expect(await checkHealth(run.deps)).toEqual({ ok: true, commit: undefined });
     expect(await checkSignInRequired(run.deps)).toBe(true);
-    const { clientId, tokens } = await signInAsTheCheck(world);
-    expect(tokens.refreshToken).toBeDefined();
-
-    await checkSignedIn(run.deps, tokens.accessToken);
+    await checkSignedIn(run.deps, TOKEN);
     expect(run.results.filter((result) => !result.ok)).toEqual([]);
     expect(run.results.map((result) => result.check)).toEqual([
-      "the server answers",
       "a call without sign-in is refused",
       ...CHECKS,
     ]);
@@ -220,35 +163,26 @@ describe("the live check, against the Worker's own code", () => {
     expect(asked).toHaveLength(1);
     expect(asked[0]?.body).toContain(QUESTION);
 
-    // The sign-in is ended on the server, and its token then opens nothing.
-    const revoked = await call(world, "/token", {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: revocationRequest(clientId, tokens).toString(),
-    });
-    expect(revoked.status).toBe(200);
-    expect(await checkSignedOut(run.deps, tokens.accessToken)).toBe(true);
+    run.signOut();
+    expect(await checkSignedOut(run.deps, TOKEN)).toBe(true);
 
     const reported = JSON.stringify([run.results, run.notes]);
     expect(reported).not.toContain(MARK);
     expect(reported).not.toContain("ov1_");
-    expect(reported).not.toContain(tokens.accessToken);
-    expect(reported).not.toContain(String(tokens.refreshToken));
+    expect(reported).not.toContain(TOKEN);
     expect(reported).not.toContain("bakery");
   });
 
   it("says so when a signed-in token is still accepted after it should have been ended", async () => {
     const run = runFor(world);
-    const { tokens } = await signInAsTheCheck(world);
-    expect(await checkSignedOut(run.deps, tokens.accessToken)).toBe(false);
+    expect(await checkSignedOut(run.deps, TOKEN)).toBe(false);
     expect(run.results[0]?.problem).toBe("the revoked sign-in was answered HTTP 200, not 401");
   });
 
   it("fails the collection when the model gives nothing, and still checks the wrong key and the log", async () => {
     world.modelReply = () => Response.json({ error: { code: 500 } }, { status: 500 });
     const run = runFor(world);
-    const { tokens } = await signInAsTheCheck(world);
-    await checkSignedIn(run.deps, tokens.accessToken);
+    await checkSignedIn(run.deps, TOKEN);
     const byCheck = new Map(run.results.map((result) => [result.check, result]));
     expect(byCheck.get("a background call returns a ticket at once")?.ok).toBe(true);
     expect(byCheck.get("get_review hands over the result")).toMatchObject({ ok: false });
@@ -264,8 +198,7 @@ describe("the live check, against the Worker's own code", () => {
 
   it("fails when a result is still handed over after its minute", async () => {
     const run = runFor(world, { erase: false });
-    const { tokens } = await signInAsTheCheck(world);
-    await checkSignedIn(run.deps, tokens.accessToken);
+    await checkSignedIn(run.deps, TOKEN);
     const erased = run.results.find(
       (result) => result.check === "the result is erased a minute after it was collected",
     );
@@ -296,8 +229,7 @@ describe("the live check, against the Worker's own code", () => {
       };
     };
     const run = runFor(world, { http: faulty });
-    const { tokens } = await signInAsTheCheck(world);
-    await checkSignedIn(run.deps, tokens.accessToken);
+    await checkSignedIn(run.deps, TOKEN);
     const wrongKey = run.results.find(
       (result) => result.check === "a ticket with the wrong key gets nothing",
     );
@@ -431,8 +363,11 @@ describe("the live check's own pieces", () => {
     };
     const url = new URL(await authorizeUrl(request));
     expect(url.origin + url.pathname).toBe(`${ORIGIN}/authorize`);
-    expect(url.searchParams.get("code_challenge")).toBe(await s256(request.verifier));
-    expect(await challengeFor(request.verifier)).toBe(await s256(request.verifier));
+    expect(url.searchParams.get("code_challenge")).toBe(await challengeFor(request.verifier));
+    // The worked example of RFC 7636, appendix B.
+    expect(await challengeFor("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")).toBe(
+      "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+    );
     expect(url.searchParams.get("resource")).toBe(`${ORIGIN}/mcp`);
     expect(url.href).not.toContain(request.verifier);
     expect(tokenRequest(request, "invented-code").get("code_verifier")).toBe(request.verifier);

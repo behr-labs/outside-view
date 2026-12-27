@@ -2,6 +2,7 @@
 // send nothing to any outside system.
 
 import { z } from "zod";
+import { VERSION } from "../config/meta.ts";
 import { recordOutcome } from "../log.ts";
 import { computeStats, type Stats } from "../stats.ts";
 import { type ToolContext, ToolInputError } from "./shared.ts";
@@ -47,11 +48,21 @@ export async function runRecordOutcome(
   return { recorded: true, call_id: input.call_id };
 }
 
-export function runStats(input: StatsInput, context: ToolContext): Promise<Stats> {
-  return computeStats(
+/** What is running, so the person who deployed it can tell. Only a signed-in caller gets this far. */
+export interface ServerIdentity {
+  readonly version: string;
+  readonly commit: string | null;
+}
+
+export async function runStats(
+  input: StatsInput,
+  context: ToolContext,
+): Promise<Stats & { readonly server: ServerIdentity }> {
+  const stats = await computeStats(
     requireDb(context),
     input.days ?? 30,
     context.config.stats,
     context.config.jobs.budget_ms,
   );
+  return { ...stats, server: { version: VERSION, commit: context.commit ?? null } };
 }

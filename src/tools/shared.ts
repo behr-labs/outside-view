@@ -20,6 +20,8 @@ export interface ToolContext {
   readonly db?: D1Database;
   /** Who is calling, as an opaque ID. Used only to match a cancel message to its call. */
   readonly principal?: string;
+  /** The commit this Worker was deployed from, for `stats` to report. */
+  readonly commit?: string;
   /** Keeps the request alive until the promise settles, so a call's last log write survives a client that left. */
   readonly waitUntil?: (work: Promise<unknown>) => void;
   /** Where background jobs run. Absent where none is bound: then no call can be made in the background. */

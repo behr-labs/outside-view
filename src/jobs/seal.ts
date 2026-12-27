@@ -8,12 +8,12 @@
 // content.
 //
 // Two values are derived from the ticket's key, the job's ID and the caller's
-// account ID (HKDF-SHA-256): the AES-256-GCM key that seals the result, and a
+// email address (HKDF-SHA-256): the AES-256-GCM key that seals the result, and a
 // check value that is stored so a ticket can be recognised. Because the
-// account ID goes into the derivation, a ticket presented by another
+// email address goes into the derivation, a ticket presented by another
 // signed-in account derives a different check value and is refused. That is
-// an access check made by this server, not a second secret: the account ID
-// is a known number, so the ticket's key is the only secret there is.
+// an access check made by this server, not a second secret: the email address
+// is known to others, so the ticket's key is the only secret there is.
 // Neither derived value reveals the other or the ticket's key.
 
 const KEY_BYTES = 32;

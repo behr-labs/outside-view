@@ -1,10 +1,11 @@
-// Schema for the USER_CONFIG secret: one JSON object holding everything a
-// deployment can change. It is validated when the Worker starts handling a
-// request and by `scripts/config.ts` before upload.
+// Schemas for the two JSON secrets: ACCESS_CONFIG, who may sign in, and
+// USER_CONFIG, everything else a deployment can change. Each is validated when
+// the Worker starts handling a request and by its script (`scripts/access.ts`,
+// `scripts/config.ts`) before upload.
 //
 // Fail closed: an unknown key, a wrong type or malformed JSON is an error, and
-// the Worker refuses to serve. A missing or empty value means "all defaults",
-// which includes an empty sign-in allowlist that refuses everyone.
+// the Worker refuses to serve. A missing or empty USER_CONFIG means "all
+// defaults". ACCESS_CONFIG has no default: without it nobody is served.
 
 import { z } from "zod";
 import {
@@ -30,7 +31,10 @@ const share = z.number().min(0).max(1);
 const effort = z.enum(["low", "medium", "high", "xhigh"]);
 
 export const userConfigSchema = z.strictObject({
-  allowed_github_ids: z.array(z.number().int().positive()).max(100).default([]),
+  // Accepted and ignored: the allowlist of versions that signed people in with
+  // GitHub. A configuration written for one stays valid. Who may sign in is in
+  // ACCESS_CONFIG.
+  allowed_github_ids: z.array(z.number().int().positive()).max(100).optional(),
   denylist: z.array(z.string().trim().min(1).max(200)).max(500).default([]),
   persona: z.string().trim().min(1).max(200).default(DEFAULT_PERSONA),
   lenses: z.record(lensName, z.string().trim().min(1).max(2000)).default({}),
@@ -103,9 +107,47 @@ export const userConfigSchema = z.strictObject({
 
 export type UserConfig = z.infer<typeof userConfigSchema>;
 
-/** Raised when USER_CONFIG cannot be used. The message never contains configured values. */
+const accessConfigSchema = z.strictObject({
+  // The Access application's audience tag. It is not a secret; it says which
+  // application a request must have come through.
+  aud: z.string().regex(/^[0-9a-f]{64}$/),
+  // Whole addresses in plain ASCII, compared in lower case. No wildcards and no domains.
+  allowed_emails: z
+    .array(
+      z
+        .string()
+        .regex(/^(?=[\x21-\x7e]+$)[^@*]+@[^@*]+$/)
+        .toLowerCase(),
+    )
+    .min(1)
+    .max(100),
+});
+
+export type AccessConfig = z.infer<typeof accessConfigSchema>;
+
+/** Raised when a JSON secret cannot be used. The message never contains configured values. */
 export class ConfigError extends Error {
   override readonly name = "ConfigError";
+}
+
+/** Parses the raw ACCESS_CONFIG value. There is no default: a missing value is an error. */
+export function parseAccessConfig(raw: string | undefined): AccessConfig {
+  if (raw === undefined || raw.trim() === "") {
+    throw new ConfigError("ACCESS_CONFIG is not set");
+  }
+  let input: unknown;
+  try {
+    input = JSON.parse(raw);
+  } catch {
+    throw new ConfigError("ACCESS_CONFIG is not valid JSON");
+  }
+  const result = accessConfigSchema.safeParse(input);
+  if (!result.success) {
+    // Which field and what kind of fault, never a value: this holds addresses.
+    const problems = result.error.issues.map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.code}`);
+    throw new ConfigError(`ACCESS_CONFIG is invalid: ${problems.join("; ")}`);
+  }
+  return result.data;
 }
 
 /**

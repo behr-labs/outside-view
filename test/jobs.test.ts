@@ -6,6 +6,7 @@ import {
 } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { AccessSession } from "../src/access.ts";
 import { parseUserConfig } from "../src/config/schema.ts";
 import { collectJob, RefusedBeforeStart, startJob } from "../src/jobs/client.ts";
 import {
@@ -30,16 +31,7 @@ import { computeStats, lostJobsWarning } from "../src/stats.ts";
 import { JobError } from "../src/tools/failure.ts";
 import { toolNamed } from "../src/tools/registry.ts";
 import { type ToolContext, ToolInputError } from "../src/tools/shared.ts";
-import {
-  ALLOWED_ID,
-  accessToken,
-  makeWorld,
-  migrate,
-  OTHER_ID,
-  rpc,
-  servedModel,
-  type World,
-} from "./helpers.ts";
+import { makeWorld, migrate, OTHER, OWNER, rpc, servedModel, signedIn, type World } from "./helpers.ts";
 
 // Invented content. The model provider is faked in helpers.ts. Every piece of
 // content carries MARK, so one search finds any of it where it must not be.
@@ -114,7 +106,7 @@ interface ToolCallResult {
 
 async function tool(
   world: World,
-  token: string,
+  token: AccessSession,
   name: string,
   args: Record<string, unknown>,
 ): Promise<ToolCallResult> {
@@ -191,13 +183,13 @@ async function steps(callId: string): Promise<{ step: string; status: string }[]
 
 const realFetch = jobRuntime.fetch;
 
-function contextFor(world: World, principal: number, config: Record<string, unknown> = {}): ToolContext {
+function contextFor(world: World, principal: string, config: Record<string, unknown> = {}): ToolContext {
   return {
-    config: parseUserConfig(JSON.stringify({ allowed_github_ids: [ALLOWED_ID, OTHER_ID], ...config })),
+    config: parseUserConfig(JSON.stringify(config)),
     apiKey: "test-model-key",
     fetch: world.fetch,
     db: env.DB,
-    principal: String(principal),
+    principal,
     jobs: env.JOBS,
   };
 }
@@ -235,14 +227,13 @@ function flaky(method: JobMethod, failures: number): { jobs: JobStore; calls: ()
 
 describe("a background job", () => {
   let world: World;
-  let token: string;
+  const token = signedIn();
 
   beforeEach(async () => {
     await migrate(env.DB);
-    world = makeWorld({ allowed_github_ids: [ALLOWED_ID, OTHER_ID] });
+    world = makeWorld({}, [OWNER, OTHER]);
     world.modelReply = reviewReplies;
     jobRuntime.fetch = world.fetch;
-    token = await accessToken(world);
   });
 
   afterEach(async () => {
@@ -292,7 +283,7 @@ describe("a background job", () => {
       background: 1,
       error: null,
       budget_ms: 600_000,
-      owner_key: await ownerKey(String(ALLOWED_ID)),
+      owner_key: await ownerKey(OWNER),
       n_disagreements: 1,
     });
     expect(row.collected_at).not.toBeNull();
@@ -317,7 +308,7 @@ describe("a background job", () => {
     expect(logged).not.toContain(MARK);
     expect(logged).not.toContain(ticket);
     expect(logged).not.toContain(ticketKey(ticket));
-    expect(logged).not.toContain(String(ALLOWED_ID));
+    expect(logged).not.toContain(OWNER);
   });
 
   it("never holds a question or an answer in storage: not while it runs, not once it has ended", async () => {
@@ -337,12 +328,12 @@ describe("a background job", () => {
     expect(running.text).not.toContain(MARK);
     expect(running.text).not.toContain(latin1(key));
     expect(running.text).not.toContain(ticketKey(ticket));
-    expect(running.text).not.toContain(String(ALLOWED_ID));
+    expect(running.text).not.toContain(OWNER);
 
     // Ended: the result is there, and it does not read as the result.
     slow.open();
     await runInDurableObject(stubFor(callId), () => undefined);
-    const ctx = contextFor(world, ALLOWED_ID);
+    const ctx = contextFor(world, OWNER);
     expect(await collectJob(ctx, ticket, 5000, () => false)).toMatchObject({ status: "done" });
     const ended = await storedText(callId);
     expect(ended.keys.sort()).toEqual(["job", "sealed"]);
@@ -387,7 +378,7 @@ describe("a background job", () => {
   });
 
   it("never lets a collection keep a result past its expiry", async () => {
-    const ctx = contextFor(world, ALLOWED_ID, { jobs: { result_ttl_ms: 10_000 } });
+    const ctx = contextFor(world, OWNER, { jobs: { result_ttl_ms: 10_000 } });
     const { ticket, call_id: callId } = await startJob(ctx, toolNamed("full_review"), REVIEW_INPUT);
     expect(await collectJob(ctx, ticket, 5000, () => false)).toMatchObject({ status: "done" });
     const due = (await storedText(callId)).alarm;
@@ -396,7 +387,7 @@ describe("a background job", () => {
   });
 
   it("keeps the result for a caller that had gone when it was ready, until it expires", async () => {
-    const ctx = contextFor(world, ALLOWED_ID);
+    const ctx = contextFor(world, OWNER);
     const { ticket, call_id: callId } = await startJob(ctx, toolNamed("full_review"), REVIEW_INPUT);
     // The caller's connection had closed: the result is not marked as handed over.
     expect(await collectJob(ctx, ticket, 5000, () => false)).toMatchObject({ status: "done" });
@@ -410,7 +401,7 @@ describe("a background job", () => {
   });
 
   it("erases a result nobody collected when it expires, and logs the call as abandoned", async () => {
-    const ctx = contextFor(world, ALLOWED_ID);
+    const ctx = contextFor(world, OWNER);
     const { ticket, call_id: callId } = await startJob(ctx, toolNamed("full_review"), REVIEW_INPUT);
     expect(await collectJob(ctx, ticket, 5000, () => false)).toMatchObject({ status: "done" });
     expect((await storedText(callId)).keys.sort()).toEqual(["job", "sealed"]);
@@ -425,8 +416,7 @@ describe("a background job", () => {
   it("refuses a ticket presented by another signed-in account, and tells it nothing", async () => {
     const started = await tool(world, token, "full_review", REVIEW);
     const ticket = String(started.structuredContent?.ticket);
-    world.githubId = OTHER_ID;
-    const otherToken = await accessToken(world);
+    const otherToken = signedIn(OTHER);
 
     const refused = errorOf(await tool(world, otherToken, "get_review", { ticket }));
     expect(refused.error).toBe("job_not_found");
@@ -479,7 +469,7 @@ describe("a background job", () => {
 
   it("reports a job whose memory was lost as lost, marks the unfinished step, and keeps nothing", async () => {
     world.modelReply = gate().reply;
-    const ctx = contextFor(world, ALLOWED_ID);
+    const ctx = contextFor(world, OWNER);
     const { ticket, call_id: callId } = await startJob(ctx, toolNamed("full_review"), REVIEW_INPUT);
     expect(await collectJob(ctx, ticket, 0, () => true)).toMatchObject({ status: "running" });
     await expect.poll(() => steps(callId)).toContainEqual({ step: "second", status: "started" });
@@ -510,7 +500,7 @@ describe("a background job", () => {
   });
 
   it("asks a job's object once more when a call to it fails, and starts the job only once", async () => {
-    const ctx = contextFor(world, ALLOWED_ID);
+    const ctx = contextFor(world, OWNER);
     const starting = flaky("start", 1);
     const { ticket, call_id: callId } = await startJob(
       { ...ctx, jobs: starting.jobs },
@@ -530,12 +520,12 @@ describe("a background job", () => {
 
   it("answers a repeat of the start it accepted with yes, and any other second start with no", async () => {
     world.modelReply = gate().reply;
-    const ctx = contextFor(world, ALLOWED_ID);
+    const ctx = contextFor(world, OWNER);
     const { ticket, call_id: callId } = await startJob(ctx, toolNamed("full_review"), REVIEW_INPUT);
     const key = parseTicket(ticket)?.key ?? new Uint8Array();
     const request = {
       callId,
-      principal: String(ALLOWED_ID),
+      principal: OWNER,
       key,
       tool: "full_review" as const,
       input: REVIEW_INPUT,
@@ -543,7 +533,7 @@ describe("a background job", () => {
     };
     expect(await stubFor(callId).start(request)).toBe(true);
     expect(await stubFor(callId).start({ ...request, key: newKey() })).toBe(false);
-    expect(await stubFor(callId).start({ ...request, principal: String(OTHER_ID) })).toBe(false);
+    expect(await stubFor(callId).start({ ...request, principal: OTHER })).toBe(false);
     expect((await steps(callId)).filter((row) => row.step === "accept")).toHaveLength(1);
 
     // Once the job is no longer in memory, a repeat is not a start: the job is lost, not run again.
@@ -553,7 +543,7 @@ describe("a background job", () => {
   });
 
   it("says so when a job cannot be reached, logs it, and hands the result over at the next try", async () => {
-    const ctx = contextFor(world, ALLOWED_ID);
+    const ctx = contextFor(world, OWNER);
     const { ticket, call_id: callId } = await startJob(ctx, toolNamed("full_review"), REVIEW_INPUT);
     expect(await collectJob(ctx, ticket, 5000, () => false)).toMatchObject({ status: "done" });
 
@@ -575,11 +565,11 @@ describe("a background job", () => {
   });
 
   it("logs a failed collection only for a job the caller started", async () => {
-    const ctx = contextFor(world, ALLOWED_ID);
+    const ctx = contextFor(world, OWNER);
     const { ticket, call_id: callId } = await startJob(ctx, toolNamed("full_review"), REVIEW_INPUT);
     const before = await steps(callId);
 
-    const other = { ...contextFor(world, OTHER_ID), jobs: flaky("collect", 2).jobs };
+    const other = { ...contextFor(world, OTHER), jobs: flaky("collect", 2).jobs };
     await expect(collectJob(other, ticket, 0, () => true)).rejects.toMatchObject({ code: "collect_failed" });
     const forged = encodeTicket({ callId: crypto.randomUUID(), key: newKey() });
     const mine = { ...ctx, jobs: flaky("collect", 2).jobs };
@@ -591,7 +581,7 @@ describe("a background job", () => {
   });
 
   it("hands over a result even when it cannot be marked as handed over, and still erases it", async () => {
-    const ctx = contextFor(world, ALLOWED_ID);
+    const ctx = contextFor(world, OWNER);
     const { ticket, call_id: callId } = await startJob(ctx, toolNamed("full_review"), REVIEW_INPUT);
     const stuck = flaky("release", 2);
     expect(await collectJob({ ...ctx, jobs: stuck.jobs }, ticket, 5000, () => true)).toMatchObject({
@@ -623,13 +613,12 @@ describe("a background job", () => {
   });
 
   it("refuses at once a call its tool would refuse, starts no job and sends nothing", async () => {
-    const guarded = makeWorld({ allowed_github_ids: [ALLOWED_ID], denylist: ["Zebra Plan"] });
+    const guarded = makeWorld({ denylist: ["Zebra Plan"] });
     guarded.modelReply = reviewReplies;
     jobRuntime.fetch = guarded.fetch;
-    const guardedToken = await accessToken(guarded);
     const before = (await listDurableObjectIds(env.JOBS)).length;
     const refused = errorOf(
-      await tool(guarded, guardedToken, "full_review", { ...REVIEW, context: `${MARK} the zebra plan` }),
+      await tool(guarded, token, "full_review", { ...REVIEW, context: `${MARK} the zebra plan` }),
     );
     expect(refused.error).toBe("denylist_match");
     expect(refused.ticket).toBeUndefined();
@@ -651,8 +640,8 @@ describe("a background job", () => {
 
   it("caps the jobs one caller has running, and counts each caller separately", async () => {
     world.modelReply = gate().reply;
-    const mine = contextFor(world, ALLOWED_ID, { jobs: { max_running: 2 } });
-    const theirs = contextFor(world, OTHER_ID, { jobs: { max_running: 2 } });
+    const mine = contextFor(world, OWNER, { jobs: { max_running: 2 } });
+    const theirs = contextFor(world, OTHER, { jobs: { max_running: 2 } });
     await startJob(mine, toolNamed("full_review"), REVIEW_INPUT);
     await startJob(mine, toolNamed("full_review"), REVIEW_INPUT);
     await expect(startJob(mine, toolNamed("full_review"), REVIEW_INPUT)).rejects.toMatchObject({
@@ -664,7 +653,7 @@ describe("a background job", () => {
   });
 
   it("starts no job when the log is missing or cannot be read, or when no job store is bound", async () => {
-    const ctx = contextFor(world, ALLOWED_ID);
+    const ctx = contextFor(world, OWNER);
     const { db: _db, ...noLog } = ctx;
     const { jobs: _jobs, ...noStore } = ctx;
     const { principal: _principal, ...nobody } = ctx;
@@ -679,7 +668,7 @@ describe("a background job", () => {
   });
 
   it("refuses input that does not fit the tool's schema, before a job and again inside one", async () => {
-    const ctx = contextFor(world, ALLOWED_ID);
+    const ctx = contextFor(world, OWNER);
     const input = { ...REVIEW_INPUT, surprise: MARK };
     const refused = await startJob(ctx, toolNamed("full_review"), input).catch((error: unknown) => error);
     expect(refused).toBeInstanceOf(ToolInputError);
@@ -688,7 +677,7 @@ describe("a background job", () => {
     // The job does not take its caller's word for it: handed the same input directly, it fails the same way.
     const callId = crypto.randomUUID();
     const key = newKey();
-    const request = { principal: String(ALLOWED_ID), key };
+    const request = { principal: OWNER, key };
     const stub = stubFor(callId);
     expect(await stub.start({ ...request, callId, tool: "full_review", input, config: ctx.config })).toBe(
       true,
@@ -704,9 +693,9 @@ describe("a background job", () => {
 
   it("starts one job per object and no more", async () => {
     world.modelReply = gate().reply;
-    const ctx = contextFor(world, ALLOWED_ID);
+    const ctx = contextFor(world, OWNER);
     const callId = crypto.randomUUID();
-    const start = { principal: String(ALLOWED_ID), key: newKey(), callId, config: ctx.config };
+    const start = { principal: OWNER, key: newKey(), callId, config: ctx.config };
     const stub = stubFor(callId);
     expect(await stub.start({ ...start, tool: "full_review", input: REVIEW_INPUT })).toBe(true);
     // A second job is refused. (A repeat of the same start is answered yes and starts nothing: see above.)

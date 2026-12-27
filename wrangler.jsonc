@@ -14,12 +14,8 @@
   "logpush": false,
   // Replaced at deploy time with the deployed commit.
   "vars": { "COMMIT": "dev" },
-  // Sign-in state and tokens. No ID here: Wrangler creates the namespace on
-  // the first deploy and links it by binding name. The OAuth library requires
-  // this exact binding name.
-  "kv_namespaces": [{ "binding": "OAUTH_KV" }],
-  // The call log: metadata only, never a question or an answer. No ID here
-  // either; the database is created and found by name.
+  // The call log: metadata only, never a question or an answer. No ID here:
+  // Wrangler creates the database on the first deploy and finds it by name.
   "d1_databases": [{ "binding": "DB", "database_name": "outside-view-log", "migrations_dir": "migrations" }],
   // Background jobs: one object per job. It runs the job's model calls and
   // holds the result, encrypted under a key only the caller's ticket holds,
