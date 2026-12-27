@@ -8,6 +8,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- **Breaking: sign-in moves from GitHub to Cloudflare Access.** Access stands in front of the whole Worker and refuses a stranger before any code of this project runs; the Worker then checks on every request which Access application it came through and who signed in. Every deployment has to be moved by hand, and it serves nobody until that is done: make the Access application, run `just access`, and add the connector in claude.ai again with an empty client ID (INSTALL.md, "Moving from the GitHub sign-in", with the way back). The new secret `ACCESS_CONFIG` holds the application's audience tag and the allowed email addresses. `allowed_github_ids` in an existing configuration is accepted and ignored. Calls made before the move belong to another caller: background tickets from before it no longer open, and an outcome can still be recorded. Version step: minor (below 1.0.0). Skill upload needed: no; the connector must be added again.
+- **`stats` names the version and commit that are running,** in a new `server` field. Skill upload needed: no.
+- **`just live` checks that every address refuses a stranger,** registers itself with Access for the one run, and reports the commit it found. It needs loopback clients allowed on the Access application. Nothing to deploy.
 - **The chairman follows the newest GPT Astra.** The default `models.chairman` is now OpenRouter's alias `~openai/gpt-astra-latest` in place of `openai/gpt-6.2-astra`; today it stands for GPT-6.3 Astra, at the same price. A new release that Azure serves is used without an update here. The pin to Azure, the retention requirement and the check of who answered are unchanged: a reply counts only if it names a numbered version of that same family. Each result and the call log name the version. Any of the three models can be set to such an alias, and the vendor rule sees through it. To stay on one version, set `models.chairman` to its ID. Skill upload needed: no; run `just smoke`, then `just deploy`.
 
 ### Fixed
@@ -16,6 +19,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Removed
 
+- **`GET /health`, and with it the last public address.** `stats` says which version is running.
+- **The Worker's own OAuth server:** the consent page, the GitHub round trip, the client store in KV, `just client` and the `@cloudflare/workers-oauth-provider` dependency. The secrets `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` and the KV namespace are no longer used; keep them for as long as you want the way back.
 - **`CLAUDE.standard.md`.** It held the maintainer's own working rules (merge policy, labels, machines), which are no use to a contributor or a fork and read as instructions to their agents. `CLAUDE.md` keeps the project's build, test and security rules. Skill upload needed: no; nothing to deploy.
 
 ## [0.2.0] - 2026-12-11

@@ -117,10 +117,10 @@ ended, so it holds as little as it can, for as short a time as it can:
   The server does not store it: it keeps a check value that recognises the
   ticket and opens nothing. Someone who reads the job's storage, without the
   ticket, reads no question and no answer.
-- The key is derived from the ticket together with the ID of the signed-in
+- The key is derived from the ticket together with the address of the signed-in
   account. A ticket presented by another account is refused, with the reply a
   ticket that never existed gets. That is a check the server makes, not a
-  second secret: an account ID is a known number, so the ticket is the only
+  second secret: an email address is known to others, so the ticket is the only
   secret, and it is as private as the chat it sits in.
 - The stored result is erased one minute after it has been handed to a
   caller that is still connected, and otherwise five minutes
@@ -169,20 +169,20 @@ companies other than the one that runs your assistant.
 | Party                                                     | Sees                                                                                      | Holds afterwards                                                                                                                                                                                                                                      |
 | --------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Anthropic (claude.ai)                                     | Everything; the tool call is made from Anthropic's servers                                | The chat, including tool inputs and results                                                                                                                                                                                                           |
-| This Worker (Cloudflare)                                  | Everything, in plaintext, in memory, for the length of the request or of a background job | No content it can read. Call metadata in D1, the OpenRouter key, OAuth secrets and user config as Worker secrets, sign-in tokens in KV. For a background job, its result for a few minutes, encrypted under a key that only the caller's ticket holds |
+| This Worker (Cloudflare)                                  | Everything, in plaintext, in memory, for the length of the request or of a background job | No content it can read. Call metadata in D1, the OpenRouter key, the list of who may sign in and your configuration, as Worker secrets. For a background job, its result for a few minutes, encrypted under a key that only the caller's ticket holds |
 | OpenRouter                                                | Everything, in transit                                                                    | Billing metadata only, provided prompt logging is off on the account                                                                                                                                                                                  |
 | The second model's provider (Google Vertex by default)    | The question and context; the material under review in `challenge`                        | Google may retain prompts and responses for abuse monitoring. It does not use them for training                                                                                                                                                       |
 | The chairman's provider (Azure by default)                | The question, context and all answers                                                     | Azure may retain prompts and responses for abuse monitoring. It does not use them for training                                                                                                                                                        |
 | Exa, through OpenRouter (only on a call with `web: true`) | The question (never the context) and the search results                                   | Whatever Exa's own terms allow. OpenRouter's zero data retention does not cover search; Exa offers zero retention only on its own higher plans                                                                                                        |
-| GitHub                                                    | That the user signed in                                                                   | No content                                                                                                                                                                                                                                            |
+| Cloudflare Access                                         | Who signed in, when and from where, before the Worker runs                                | The sign-ins and grants it has given out, and its own log of sign-ins. It is Cloudflare too, so it adds no party that handles content                                                                                                                 |
 
 ### Security invariants
 
 1. No request or response body is ever written to a log, to D1, to KV or to an error message. This includes exception handlers and debug output. The only place a result is stored at all is the Durable Object of the background job that produced it, and there only as ciphertext (invariant 3).
 2. No content ever appears in a URL or query string. Content travels only in POST bodies.
-3. The Worker stores nothing between requests except metadata rows, secrets, sign-in tokens and, for a background job, a job record with no content in it and the job's result, encrypted. The key to that result is never stored: the caller holds it, in the ticket, and the running job holds it in memory. The question, context and answers given to a call are held in memory only; the encrypted result is the one thing stored that derives from them. The result is erased a minute after it is collected, and by a timer a few minutes after the job ended if it is not. Reading everything the Worker has stored must expose no past questions or answers.
+3. The Worker stores nothing between requests except metadata rows, secrets and, for a background job, a job record with no content in it and the job's result, encrypted. The key to that result is never stored: the caller holds it, in the ticket, and the running job holds it in memory. The question, context and answers given to a call are held in memory only; the encrypted result is the one thing stored that derives from them. The result is erased a minute after it is collected, and by a timer a few minutes after the job ended if it is not. Reading everything the Worker has stored must expose no past questions or answers.
 4. Every model call is pinned to one provider, denies data collection and disables provider fallbacks. OpenAI models are pinned to Azure and Google models to Vertex, never AI Studio; both may retain prompts and responses for abuse monitoring, not training, and nothing weaker is accepted. A model with no such policy cannot be called. After each call the provider that answered is checked, and a reply from any other provider is discarded. If no compliant endpoint exists, the call fails with a clear error.
-5. Only GitHub accounts whose immutable numeric user ID is in the allowlist can sign in. The login name is never the check. An empty allowlist refuses everyone.
+5. No address of this Worker is public. Cloudflare Access refuses a stranger before any code here runs, and the Worker then serves a request only if the platform says it came through the one Access application named in `ACCESS_CONFIG`, signed in as an email address listed there. Both are read from `ctx.access`, never from a header. Without a valid `ACCESS_CONFIG` nobody is served.
 6. No secret value appears in the repo, in the Wrangler config, in a commit or in terminal output.
 7. Workers observability and log push stay off.
 8. Model calls are boxed in: a fixed output shape, no tool or function calling, no plugins, no secrets in the prompt, and output validated before it is returned. The one exception is web search, and only on a call that asks for it with `web: true`: OpenRouter's web plugin with the Exa engine runs one search before the model sees its prompt. That search step is sent the question alone, never the context, and returns findings, each kept only if its source is one the search returned. The model that writes the answer never has the plugin and never sees a page: it is given those findings in a marked section. Native vendor search is never used. The search query and results pass through Exa under Exa's own retention, outside zero data retention.
@@ -196,7 +196,8 @@ companies other than the one that runs your assistant.
 - **The models are not zero-retention.** OpenRouter lists no strict zero-retention endpoint for the Google models on Vertex or, since late 2026, for the OpenAI models on Azure. Both may keep prompts and responses for abuse monitoring. If that is not acceptable for your material, do not send it.
 - **Only OpenAI and Google models can be called.** Each vendor needs a retention policy in the code (`src/openrouter/policy.ts`). A model from any other vendor is refused until a policy for it is added.
 - **The OpenRouter account still matters in one way.** A request asks for zero-retention routing, and OpenRouter admits retention for abuse monitoring under that only if the account allows "safety retention", which is the default for self-serve accounts. On an account set to strict zero retention only, every call fails closed.
-- **Anyone who knows the address can use up the day's requests.** Cloudflare's free plan serves 100,000 requests a day to one account and then answers with an error page until midnight UTC. Unauthenticated requests are answered cheaply and store nothing, but they count. A paid plan is the remedy if it ever happens.
+- **The lock is a setting, not code.** Cloudflare Access is set up in the Cloudflare dashboard, and nothing here can see how. If its application is switched off or its rule is made too wide, the Worker still refuses everyone who is not signed in as a listed address, but strangers then reach its code. `just live` fails if Access is switched off. It cannot see a rule that is too wide: look at the rule itself.
+- **Whoever controls the Cloudflare account controls the sign-in.** So does anyone given the Zero Trust administrator role in it, who could not otherwise change the Worker.
 - **A background job holds content in memory for minutes.** A direct call holds the question and the answers for under a minute; a job holds them until it ends, ten minutes at most by default. They are not written to storage in that time.
 - **A ticket is as private as the chat it sits in.** It is returned into the conversation, where the result lands too. It opens a result only for a caller signed in as the account that started the job, and only until the result is collected or expires.
 - **Erased means erased from the job's storage, not from Cloudflare's history of it.** The free plan offers one kind of Durable Object, and that kind has point-in-time recovery: Cloudflare keeps what it needs to restore an object's storage to any moment in the last 30 days, and its documentation does not say that deleting the data ends that. A restore is started by code deployed to this Worker. So for up to 30 days after a job, someone who controls the Cloudflare account could bring back its encrypted result. They would still need the ticket to read it, and the ticket sits in the chat, next to the result it opens. This is why the key is never stored, in any form: what is written once has to be safe to keep.
@@ -265,43 +266,48 @@ rough signal.
 
 ### How sign-in works
 
-The Worker is its own OAuth server for MCP clients and uses GitHub only to
-learn who you are. A client must be approved on a consent page before any
-redirect to GitHub. After GitHub sign-in the Worker reads the account's
-numeric ID, checks it against the allowlist, and discards the GitHub token.
-It asks GitHub for no scopes and stores no GitHub token. The allowlist is
-checked again on every request and every time a token is renewed, so removing
-an ID cuts that account off at once, and its stored session is deleted the
-next time its app tries to renew it.
+[Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/)
+stands in front of the whole Worker and does the sign-in. An app finds
+Access's sign-in through the Worker's address, registers itself with Access and
+sends you to its sign-in page (Access calls this Managed OAuth). A request with
+no valid sign-in is refused by Access, and no code of this project runs.
 
-An app can sign in only as a client that you created with `just client`. The
-server has no registration endpoint, so nobody else can add one. Until an
-allowlisted account has signed in, the server stores nothing: the consent page
-and the trip to GitHub are tied to your browser by cookies, not by records on
-the server. A caller who never signs in can therefore not fill the sign-in
-store or use up its daily writes.
+The Worker holds no password, no token and no sign-in state. For each request
+it asks the platform two things: which Access application the request came
+through, and who signed in. It serves the request only if the application is
+the one named in `ACCESS_CONFIG` and the person's email address is in its list.
+This is a second check, for the day the first one is set wrongly. It never
+trusts a header, because a caller can write any header.
+
+Nothing of the Worker is public: there is no health page, and a stranger gets an answer only from Access, which
+serves its sign-in page and its registration of apps.
+`stats` tells a signed-in caller which version and commit is running.
 
 ## Deploying your own
 
 See [INSTALL.md](INSTALL.md). In short: you need a Cloudflare account (the
-free plan is enough), an OpenRouter API key, a GitHub account and Node 24.
+free plan is enough), an OpenRouter API key and Node 24.
 `npm ci`, then `node scripts/setup.ts` walks through the whole first
-deployment, one question at a time. Nobody can sign in until your numeric
-GitHub user ID is in the allowlist; the setup puts it there.
+deployment, one question at a time. Nobody is served until you have made the
+Access application in the Cloudflare dashboard and named yourself in the list;
+the setup tells you what to choose and writes the list.
 
 Set a monthly credit limit on the OpenRouter key. The Worker caps the size of
 each call, not your total spend.
 
 ## Configuration
 
-All settings live in one Worker secret, `USER_CONFIG`, holding a JSON object.
+Who may sign in is a Worker secret of its own, `ACCESS_CONFIG`: the Access
+application's audience tag and the email addresses allowed
+([`access.example.json`](access.example.json); INSTALL.md, section 5).
+
+All other settings live in one Worker secret, `USER_CONFIG`, holding a JSON object.
 [`config.example.json`](config.example.json) shows every setting. An unknown
 key, a wrong type or malformed JSON is an error, and the Worker refuses to
 serve until it is fixed.
 
 | Setting                          | Default                     | Meaning                                                                                                                                                                                                    |
 | -------------------------------- | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `allowed_github_ids`             | `[]`                        | Numeric GitHub user IDs allowed to sign in. Empty refuses everyone.                                                                                                                                        |
 | `denylist`                       | `[]`                        | Terms that stop a call unless it confirms the material is not confidential. Whole-word, case-insensitive.                                                                                                  |
 | `persona`                        | `"a senior decision-maker"` | Who the models are told they are advising.                                                                                                                                                                 |
 | `lenses`                         | `{}`                        | Replaces the wording of a built-in lens, or adds a new one, by name.                                                                                                                                       |
@@ -340,12 +346,11 @@ chairman in your configuration, if the default cannot be served.
 Every result reports the provider that served it and its retention class:
 `zdr` (zero data retention) or `safety` (retention for abuse monitoring only).
 
-To find your numeric GitHub user ID, open `https://api.github.com/users/<your-login>` and read the `id` field.
-
 ## Using it from claude.ai
 
 Add the deployed Worker as a custom connector, using the connector URL that
-the deploy step prints. Recommended tool permissions:
+the deploy step prints. Leave the client ID and secret empty: Claude registers
+itself with Cloudflare Access. Recommended tool permissions:
 
 - Leave the four model-calling tools on approval. They send chat content to outside providers, and that should be your deliberate choice each time.
 - `stats` and `record_outcome` can be allowed without a prompt. They send nothing out.
@@ -356,19 +361,20 @@ content to outside providers within reach of every session.
 
 ## Using it from Claude Code
 
-Claude Code needs a client of its own. Create it with `just client claude-code`,
-then add the server in the project where you want it, with the client ID that
-command prints and the connector URL that the deploy step prints:
+The Access application has to allow localhost and loopback clients (INSTALL.md,
+section 4), because Claude Code takes the result of a sign-in on your own
+computer. Add the server in the project where you want it, with the connector
+URL that the deploy step prints:
 
 ```
-claude mcp add --transport http --client-id <client ID> outside-view <connector URL>
+claude mcp add --transport http outside-view <connector URL>
 ```
 
 Then run `/mcp` in Claude Code, choose outside-view and sign in. Without
 `--scope`, the server is added to the current project only, for you alone.
 For the reason above, do not add `--scope user`. Do not add `--scope project`
 either: it writes the server into `.mcp.json`, which is meant to be committed
-and would share your connector URL and client ID. Every session in the
+and would share your connector URL. Every session in the
 project can reach the server, so turn it off in `/mcp` when you do not need
 it, or remove it with `claude mcp remove outside-view`.
 
