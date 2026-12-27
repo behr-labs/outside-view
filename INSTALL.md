@@ -522,7 +522,8 @@ the output directory, and exits non-zero if any check failed.
 
 It has no way in of its own. It registers itself with Cloudflare Access for this one run and opens the
 sign-in page in your browser, where you sign in as a listed address and allow it, as you would for an app.
-What it is given stays in the script's memory and is revoked before it exits. This needs localhost and
+What it is given stays in the script's memory. Before it exits it ends that sign-in, and checks that
+the tokens no longer work. This needs localhost and
 loopback clients allowed on the Access application (step 4).
 
 - The server's address comes from the `deploy.json` that `just deploy` wrote on this computer. On a
