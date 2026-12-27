@@ -4,11 +4,13 @@
 // requirement. The policy is decided here, in code, from the model's vendor.
 // It does not rely on any setting in the OpenRouter account.
 //
-// - OpenAI models: served by Azure only, strict zero data retention.
-// - Google models: served by Vertex only, never AI Studio. Vertex is a
-//   "safety retention" endpoint: prompts and responses may be kept for abuse
-//   monitoring and are not used for training. That is accepted for Google
-//   models and nothing weaker is.
+// - OpenAI models: served by Azure only.
+// - Google models: served by Vertex only, never AI Studio.
+// - Both are "safety retention" endpoints: prompts and responses may be kept
+//   for abuse monitoring and are not used for training. Nothing weaker is
+//   accepted. Azure's OpenAI endpoints were zero retention until late 2026;
+//   OpenRouter's public list marks them as safety retention (read on
+//   27 December 2026).
 // - Any other vendor: no policy, so the model cannot be called.
 //
 // The code pins the provider and checks which provider answered. It cannot
@@ -50,7 +52,7 @@ const VENDOR_POLICIES: Readonly<Record<string, VendorPolicy>> = {
   openai: {
     tags: { global: "azure", eu: "azure/eu" },
     providerName: "Azure",
-    retention: "zdr",
+    retention: "safety",
     maxTokensParam: "max_completion_tokens",
     outputModes: ["native", "prompted"],
   },
@@ -67,10 +69,40 @@ const VENDOR_POLICIES: Readonly<Record<string, VendorPolicy>> = {
   },
 };
 
-/** The vendor part of an OpenRouter model ID: "openai" for "openai/some-model". */
+/**
+ * The vendor part of an OpenRouter model ID: "openai" for "openai/some-model"
+ * and for the alias "~openai/some-family-latest". The alias mark must not
+ * survive here: with it, a chairman would look like a different vendor from
+ * the answers it judges.
+ */
 export function vendorOf(modelId: string): string {
-  const slash = modelId.indexOf("/");
-  return (slash === -1 ? modelId : modelId.slice(0, slash)).toLowerCase();
+  const id = modelId.startsWith("~") ? modelId.slice(1) : modelId;
+  const slash = id.indexOf("/");
+  return (slash === -1 ? id : id.slice(0, slash)).toLowerCase();
+}
+
+/**
+ * Whether a model that answered (or is listed) is the one requested.
+ *
+ * For a model ID: that ID itself, or it with a date suffix such as -20260131.
+ * For an alias such as "~openai/gpt-astra-latest": any numbered version of
+ * exactly that family, so "openai/gpt-6.3-astra" but not "openai/gpt-6.3-sol"
+ * or "openai/gpt-6.3-astra-pro". The alias itself does not count, because it
+ * does not say which version answered.
+ */
+export function isRequestedModel(served: string, requested: string): boolean {
+  const a = served.trim().toLowerCase();
+  const b = requested.toLowerCase();
+  const alias = /^~(.+)-latest$/.exec(b);
+  if (alias !== null) {
+    // Drop the parts that are only numbers: the version, and a date if there is one.
+    const family = a.replace(/-\d+(?:\.\d+)*(?=-|$)/g, "");
+    return family !== a && family === alias[1];
+  }
+  if (a === b) {
+    return true;
+  }
+  return a.startsWith(b) && /^-\d{4}-?\d{2}-?\d{2}$/.test(a.slice(b.length));
 }
 
 /** The policy for a model in a region, or undefined if the model may not be called at all. */

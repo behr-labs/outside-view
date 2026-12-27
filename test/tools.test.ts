@@ -16,6 +16,7 @@ import { runIndependentPanel, runIndependentView } from "../src/tools/independen
 import { chairman, challenge, independentView } from "../src/tools/registry.ts";
 import { ToolInputError } from "../src/tools/shared.ts";
 import { CallStoppedError, type CallTracker, newTracker } from "../src/tools/stages.ts";
+import { servedModel } from "./helpers.ts";
 
 // Invented content throughout. The model provider is faked.
 const QUESTION = "INVENTED-QUESTION should the bakery open on Sundays?";
@@ -24,7 +25,7 @@ const SECOND_ANSWER =
   "INVENTED-SECOND-ANSWER no, stay closed. Sunday footfall is too low to cover the wages, and the " +
   "staff need the day off to stay through the busy season.";
 const SECOND_MODEL = "google/gemini-4-neon";
-const CHAIRMAN_MODEL = "openai/gpt-6.2-astra";
+const CHAIRMAN_MODEL = "~openai/gpt-astra-latest";
 const FALLBACK_MODEL = "openai/gpt-6.2-sol";
 
 const twoAnswers = [
@@ -110,7 +111,7 @@ function harness(rawConfig: Record<string, unknown> = {}, replies: Record<string
       const messages = body.messages as { role: string; content: string }[];
       sent.push({ model, body, system: messages[0]?.content ?? "", user: messages[1]?.content ?? "" });
       return Response.json({
-        model,
+        model: servedModel(model),
         provider: model.startsWith("google/") ? "Google" : "Azure",
         choices: [{ finish_reason: "stop", message: { content: JSON.stringify(byModel[model]) } }],
         usage: { prompt_tokens: 10, completion_tokens: 20, cost: 0.01 },
@@ -217,6 +218,13 @@ describe("chairman vendor independence", () => {
       ToolInputError,
     );
     expect(() => assertVendorIndependence("anthropic/judge", [CLAUDE_SOURCE, "google/second"])).toThrow(
+      ToolInputError,
+    );
+    // An alias is the same vendor as the models it stands for.
+    expect(() => assertVendorIndependence("~openai/judge-latest", [CLAUDE_SOURCE, "openai/x"])).toThrow(
+      ToolInputError,
+    );
+    expect(() => assertVendorIndependence("openai/judge", [CLAUDE_SOURCE, "~OpenAI/x-latest"])).toThrow(
       ToolInputError,
     );
     expect(() => assertVendorIndependence("OpenAI/judge", ["openai/second", "google/x"])).toThrow(

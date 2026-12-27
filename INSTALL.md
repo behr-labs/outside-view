@@ -293,8 +293,8 @@ reply held nothing usable. It reads
 the key from the `OPENROUTER_API_KEY` environment variable, or from the
 reference in `~/.config/outside-view/secrets.json`.
 
-In the OpenRouter account, leave "safety retention" allowed for Google models
-(the default for self-serve accounts) or the default second model cannot be
+In the OpenRouter account, leave "safety retention" allowed, for Google models
+and for all other models (the default for self-serve accounts), or no model can be
 served, and make sure no data-region guardrail blocks the region you use.
 
 This checks the provider from this computer. It never touches the deployed
@@ -417,9 +417,9 @@ result holds no ruling. `chairman_deferred` comes with a `next_step`: one `chair
 
 Two OpenRouter account settings can block every call, whatever the code does:
 
-- **Safety retention.** Google models are served by Vertex, which may keep prompts for abuse monitoring.
+- **Safety retention.** Vertex (Google models) and Azure (OpenAI models) may keep prompts for abuse monitoring.
   OpenRouter admits that only if the account allows "safety retention" (the default for self-serve
-  accounts). On an account set to strict zero retention only, every Google call fails closed.
+  accounts). On an account set to strict zero retention only, every call fails closed. The setting is separate for Google and other models.
 - **Data-region guardrail.** A guardrail that excludes the region in use (`region` in your
   configuration) blocks every call to it. Remove the restriction, or set `region` to one it allows.
 
@@ -556,8 +556,8 @@ and their session cannot be renewed. Nothing else is needed.
 Each result reports its cost (`total_cost_usd`), and `stats` totals the call log. `just smoke`, which makes one or two
 calls per tool, costs about a dollar.
 
-A rough cost per call at the default models and `medium` effort, from OpenRouter's list prices on 6 December 2026
-(Gemini 4 Neon on Vertex: $3 in and $15 out per million tokens; GPT-6.2 Astra on Azure: $8 in and $40 out). These are
+A rough cost per call at the default models and `medium` effort, from OpenRouter's list prices in December 2026
+(Gemini 4 Neon on Vertex: $3 in and $15 out per million tokens; GPT-6.3 Astra on Azure: $8 in and $40 out). These are
 estimates, not measurements: a short question with little context sits at the low end, and a long context or a long
 reasoning trace moves a call towards the high end.
 

@@ -3,10 +3,18 @@
 
 export const DEFAULT_PERSONA = "a senior decision-maker";
 
-/** OpenRouter model IDs. Together these three form the model allowlist. */
+/**
+ * OpenRouter model IDs. Together these three form the model allowlist.
+ *
+ * The chairman is a "latest" alias: OpenRouter resolves it to the newest GPT
+ * Astra that the pinned provider serves under the retention policy, so a new
+ * release is picked up without a change here. Each result, and the call log,
+ * names the version that answered. The fallback stays a fixed version, so it
+ * still works if a new release behind the alias does not.
+ */
 export const DEFAULT_MODELS = {
   second: "google/gemini-4-neon",
-  chairman: "openai/gpt-6.2-astra",
+  chairman: "~openai/gpt-astra-latest",
   chairman_fallback: "openai/gpt-6.2-sol",
 } as const;
 

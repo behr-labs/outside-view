@@ -66,11 +66,11 @@ async function failure(promise: Promise<unknown>): Promise<ModelCallError> {
 }
 
 describe("retention policy", () => {
-  it("pins OpenAI models to Azure with strict zero retention", () => {
+  it("pins OpenAI models to Azure as safety retention", () => {
     expect(policyFor(OPENAI, "global")).toEqual({
       providerTag: "azure",
       providerName: "Azure",
-      retention: "zdr",
+      retention: "safety",
       maxTokensParam: "max_completion_tokens",
       outputModes: ["native", "prompted"],
     });
@@ -84,6 +84,12 @@ describe("retention policy", () => {
       expect(policy?.providerTag).not.toContain("ai-studio");
       expect(policy?.retention).toBe("safety");
     }
+  });
+
+  it("gives an alias its vendor's policy", () => {
+    expect(policyFor("~openai/gpt-astra-latest", "global")).toEqual(policyFor(OPENAI, "global"));
+    expect(policyFor("~openai/gpt-astra-latest:online", "global")).toBeUndefined();
+    expect(policyFor("~other/some-latest", "global")).toBeUndefined();
   });
 
   it("has no policy for other vendors, variant suffixes or malformed IDs", () => {
@@ -196,7 +202,7 @@ describe("a model reply", () => {
     expect(result.model).toBe(OPENAI);
     expect(result.model_version_served).toBe(`${OPENAI}-20260101`);
     expect(result.provider_served).toBe("Azure");
-    expect(result.retention).toBe("zdr");
+    expect(result.retention).toBe("safety");
     expect(result.endpoint).toBe("global");
     expect(result.usage).toEqual({
       prompt_tokens: 10,
@@ -252,6 +258,27 @@ describe("a model reply", () => {
         deps(() => completion({ model })),
       );
       expect(result.model_version_served).toBe(model);
+    }
+  });
+
+  it("to an alias is accepted from a numbered version of that family only", async () => {
+    const alias = "~openai/gpt-astra-latest";
+    const call = (model: string) =>
+      callModel(request(alias), { ...deps(() => completion({ model })), allowedModels: [alias] });
+    for (const model of ["openai/gpt-6.3-astra", "openai/gpt-6.3-astra-20261211", "openai/gpt-7-astra"]) {
+      const result = await call(model);
+      expect(result.model).toBe(alias);
+      expect(result.model_version_served).toBe(model);
+    }
+    for (const model of [
+      "openai/gpt-6.3-sol",
+      "openai/gpt-6.3-astra-pro",
+      "openai/gpt-6.3-astra-mini-20261211",
+      "openai/gpt-astra",
+      "google/gpt-6.3-astra",
+      alias,
+    ]) {
+      expect((await failure(call(model))).code).toBe("wrong_model");
     }
   });
 

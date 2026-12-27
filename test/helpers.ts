@@ -274,3 +274,8 @@ export async function migrate(db: D1Database): Promise<void> {
     await db.prepare(statement).run();
   }
 }
+
+/** The model a fake provider says answered: the model asked for, or a numbered version for a "latest" alias. */
+export function servedModel(requested: string): string {
+  return requested === "~openai/gpt-astra-latest" ? "openai/gpt-6.3-astra-20261211" : requested;
+}

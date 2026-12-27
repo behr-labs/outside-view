@@ -16,7 +16,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { parseUserConfig } from "../src/config/schema.ts";
 import { ModelCallError, type ModelCallResult } from "../src/openrouter/client.ts";
-import { policyFor } from "../src/openrouter/policy.ts";
+import { isRequestedModel, policyFor } from "../src/openrouter/policy.ts";
 import { CLAUDE_SOURCE, runChairman } from "../src/tools/chairman.ts";
 import { runChallenge } from "../src/tools/challenge.ts";
 import { runFullReview } from "../src/tools/full-review.ts";
@@ -84,9 +84,7 @@ async function retentionListings(
       }
       const record = entry as Record<string, unknown>;
       return (
-        record.tag === tag &&
-        typeof record.model_id === "string" &&
-        record.model_id.toLowerCase().startsWith(model.toLowerCase())
+        record.tag === tag && typeof record.model_id === "string" && isRequestedModel(record.model_id, model)
       );
     }) as Record<string, unknown> | undefined;
     out[model] = {
