@@ -45,6 +45,7 @@ const ANSWER =
 const TOKEN = "invented-access-token";
 const REFRESH = "invented-refresh-token";
 const RENEWED = "invented-renewed-token";
+const RENEWED_REFRESH = "invented-renewed-refresh-token";
 const UNKNOWN_TOKEN = {
   status: 400,
   body: { error: "invalid_grant", error_description: "Invalid access token" },
@@ -115,12 +116,13 @@ function runFor(
   const sent: string[] = [];
   let skipped = 0;
   const ends = options.ends ?? "all";
-  let open = true;
-  let renewable = true;
+  /** The tokens that work: access tokens open the server, refresh tokens renew the sign-in. */
+  const working = new Set([TOKEN, REFRESH]);
   // Access's part: no valid token, and none of the Worker's code runs.
   const real: Http = async (path, init) => {
     sent.push(typeof init.body === "string" ? init.body : "");
-    return open && new Headers(init.headers).get("authorization") === `Bearer ${TOKEN}`
+    const token = new Headers(init.headers).get("authorization")?.replace(/^Bearer /, "") ?? "";
+    return working.has(token) && !token.includes("refresh")
       ? call(world, path, init, signedIn())
       : new Response(null, { status: 401 });
   };
@@ -133,17 +135,26 @@ function runFor(
       clientId: "client-1",
       tokens: { accessToken: TOKEN, refreshToken: REFRESH },
       revoke: async (form) => {
-        const refresh = form.get("token") === REFRESH;
-        const known = refresh ? renewable && ends === "all" : open && ends !== "none";
-        if (known) {
-          open = false;
-          renewable = !refresh && renewable;
+        const token = form.get("token") ?? "";
+        const refresh = token.includes("refresh");
+        if (!working.has(token) || ends === "none" || (refresh && ends === "access only")) {
+          return UNKNOWN_TOKEN;
         }
-        return known ? { status: 200, body: undefined } : UNKNOWN_TOKEN;
+        if (refresh) {
+          working.clear();
+        } else {
+          working.delete(token);
+        }
+        return { status: 200, body: undefined };
       },
       token: async (form) => {
-        const ok = renewable && form.get("grant_type") === "refresh_token";
-        return ok ? { status: 200, body: { access_token: RENEWED } } : UNKNOWN_TOKEN;
+        const token = form.get("refresh_token") ?? "";
+        if (form.get("grant_type") !== "refresh_token" || !working.has(token)) {
+          return UNKNOWN_TOKEN;
+        }
+        working.delete(token);
+        working.add(RENEWED).add(RENEWED_REFRESH);
+        return { status: 200, body: { access_token: RENEWED, refresh_token: RENEWED_REFRESH } };
       },
     },
     deps: {
@@ -212,21 +223,24 @@ describe("the live check, against the Worker's own code", () => {
   it("goes by whether the sign-in still works, not by what Access answers when asked to end it", async () => {
     const run = runFor(world);
     expect(await checkSignInEnds(run.deps, run.signIn)).toBe(true);
-    // The first request ended the whole sign-in, so the second names a token Access no longer knows.
+    // The first request ended the whole sign-in, so the others name tokens Access no longer knows.
     expect(run.notes).toEqual([
       "asked Access to end the refresh_token: answered HTTP 200",
+      "asked Access to end the access_token: answered HTTP 400 (invalid_grant)",
+      "asked Access to end the refresh_token: answered HTTP 400 (invalid_grant)",
       "asked Access to end the access_token: answered HTTP 400 (invalid_grant)",
     ]);
     expect(run.results).toMatchObject([{ check: "the check's own sign-in is ended", ok: true }]);
   });
 
+  const RENEWABLE =
+    "its refresh token still gave a new access token after it was ended: revoke your session in Zero Trust";
+
   it("says so when the sign-in can still be renewed, and ends what it was given", async () => {
     const run = runFor(world, { ends: "access only" });
     expect(await checkSignInEnds(run.deps, run.signIn)).toBe(false);
-    expect(run.results[0]?.problem).toBe(
-      "its refresh token still gave a new access token after it was ended",
-    );
-    expect(run.notes).toHaveLength(3);
+    expect(run.results[0]?.problem).toBe(RENEWABLE);
+    expect(run.notes).toHaveLength(6);
     expect(JSON.stringify([run.results, run.notes])).not.toContain("invented-");
   });
 
@@ -234,21 +248,42 @@ describe("the live check, against the Worker's own code", () => {
     const run = runFor(world, { ends: "none" });
     expect(await checkSignInEnds(run.deps, run.signIn)).toBe(false);
     expect(run.results[0]?.problem).toBe(
-      "a minute after it was ended, its access token was answered HTTP 200, not HTTP 401; " +
-        "its refresh token still gave a new access token after it was ended",
+      `a minute after it was ended, its access token was answered HTTP 200, not HTTP 401; ${RENEWABLE}`,
     );
   });
 
-  it("does not pass when Access cannot be reached or answers something else", async () => {
+  it("does not take a refusal as proof when the sign-in could not be renewed to begin with", async () => {
     const run = runFor(world);
-    const away = () => Promise.reject(new Error("invented"));
-    expect(await checkSignInEnds(run.deps, { ...run.signIn, token: away })).toBe(false);
-    expect(run.results[0]?.problem).toBe("Access did not answer whether it can still be renewed");
-    const odd = async () => ({ status: 503, body: undefined });
-    expect(await checkSignInEnds(run.deps, { ...run.signIn, token: odd })).toBe(false);
-    expect(run.results[1]?.problem).toBe("asked to renew it, Access answered HTTP 503, not invalid_grant");
-    expect(await checkSignInEnds(run.deps, { ...run.signIn, revoke: away })).toBe(true);
-    expect(run.notes.at(-1)).toBe("asked Access to end the access_token: answered nothing");
+    expect(await checkSignInEnds(run.deps, { ...run.signIn, token: async () => UNKNOWN_TOKEN })).toBe(false);
+    expect(run.results[0]?.problem).toBe(
+      "it could not be renewed before it was ended (HTTP 400 (invalid_grant)), so the end is not proven",
+    );
+    // It was still ended.
+    expect(run.notes[0]).toBe("asked Access to end the refresh_token: answered HTTP 200");
+  });
+
+  it.each([
+    ["Access did not answer whether it can still be renewed", undefined],
+    ["asked to renew it, Access answered HTTP 503, not invalid_grant", { status: 503, body: undefined }],
+  ])("does not pass when it cannot tell: %s", async (problem, later) => {
+    const run = runFor(world);
+    let calls = 0;
+    const token: OwnSignIn["token"] = async (form) => {
+      calls += 1;
+      if (calls === 1) {
+        return run.signIn.token(form);
+      }
+      return later ?? Promise.reject(new Error("invented"));
+    };
+    expect(await checkSignInEnds(run.deps, { ...run.signIn, token })).toBe(false);
+    expect(run.results[0]?.problem).toBe(problem);
+  });
+
+  it("does not pass when the requests that end it never arrive", async () => {
+    const run = runFor(world);
+    const revoke = () => Promise.reject(new Error("invented"));
+    expect(await checkSignInEnds(run.deps, { ...run.signIn, revoke })).toBe(false);
+    expect(run.notes[0]).toBe("asked Access to end the refresh_token: answered nothing");
   });
 
   it("fails the collection when the model gives nothing, and still checks the wrong key and the log", async () => {

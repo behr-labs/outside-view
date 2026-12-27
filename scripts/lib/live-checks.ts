@@ -381,22 +381,29 @@ async function accessTokenProblem(deps: LiveDeps, token: string): Promise<string
   return `a minute after it was ended, its access token was answered ${last}, not HTTP 401`;
 }
 
-/** Whether Access refuses to renew the sign-in. If it does renew it, what it gave is ended too. */
-async function renewalProblem(deps: LiveDeps, signIn: OwnSignIn): Promise<string | undefined> {
-  const { refreshToken } = signIn.tokens;
-  if (refreshToken === undefined) {
+/** Asks Access for new tokens with the refresh token. */
+async function renew(signIn: OwnSignIn, refreshToken: string): Promise<AccessReply | undefined> {
+  try {
+    return await signIn.token(renewalRequest(signIn.clientId, refreshToken, signIn.origin));
+  } catch {
     return undefined;
   }
-  let reply: AccessReply;
-  try {
-    reply = await signIn.token(renewalRequest(signIn.clientId, refreshToken, signIn.origin));
-  } catch {
+}
+
+/** Whether Access refuses to renew the sign-in. If it does renew it, what it gave is ended too. */
+async function renewalProblem(
+  deps: LiveDeps,
+  signIn: OwnSignIn,
+  refreshToken: string,
+): Promise<string | undefined> {
+  const reply = await renew(signIn, refreshToken);
+  if (reply === undefined) {
     return "Access did not answer whether it can still be renewed";
   }
   const renewed = readTokens(reply.body);
   if (renewed !== null) {
     await endSignIn(deps, signIn, renewed);
-    return "its refresh token still gave a new access token after it was ended";
+    return "its refresh token still gave a new access token after it was ended: revoke your session in Zero Trust";
   }
   const { body } = reply;
   return typeof body === "object" && body !== null && "error" in body && body.error === "invalid_grant"
@@ -405,21 +412,42 @@ async function renewalProblem(deps: LiveDeps, signIn: OwnSignIn): Promise<string
 }
 
 /**
- * Ends the check's own sign-in and proves it by use: the access token opens
- * nothing and the refresh token gives no new one. Access's answers to the
- * requests that end it decide nothing. It answers 400 for a token it does not
- * know, where RFC 7009 has 200, so a token that ended with the one before it
- * looks like a refusal.
+ * Ends the check's own sign-in and proves it by use: the access tokens open
+ * nothing and the refresh tokens give no new one. The sign-in is renewed once
+ * first, so that a refusal afterwards means it has ended and not that the
+ * request was never right. Access's answers to the requests that end it decide
+ * nothing: it answers 400 for a token it does not know, where RFC 7009 has
+ * 200, so a token that ended with the one before it looks like a refusal.
  */
 export function checkSignInEnds(deps: LiveDeps, signIn: OwnSignIn): Promise<boolean> {
   return attempt(deps, "the check's own sign-in is ended", async () => {
-    await endSignIn(deps, signIn, signIn.tokens);
-    const problems = [
-      await accessTokenProblem(deps, signIn.tokens.accessToken),
-      await renewalProblem(deps, signIn),
-    ].filter((problem) => problem !== undefined);
-    if (problems.length > 0) {
-      throw new Failed(problems.join("; "));
+    const problems: (string | undefined)[] = [];
+    const held = [signIn.tokens];
+    if (signIn.tokens.refreshToken !== undefined) {
+      const reply = await renew(signIn, signIn.tokens.refreshToken);
+      const renewed = reply === undefined ? null : readTokens(reply.body);
+      if (renewed === null) {
+        const answer = reply === undefined ? "nothing" : describeReply(reply);
+        problems.push(`it could not be renewed before it was ended (${answer}), so the end is not proven`);
+      } else {
+        held.unshift(renewed);
+      }
+    }
+    for (const tokens of held) {
+      await endSignIn(deps, signIn, tokens);
+    }
+    for (const { accessToken } of held) {
+      problems.push(await accessTokenProblem(deps, accessToken));
+    }
+    const refreshTokens = new Set(held.map(({ refreshToken }) => refreshToken));
+    for (const refreshToken of refreshTokens) {
+      if (refreshToken !== undefined) {
+        problems.push(await renewalProblem(deps, signIn, refreshToken));
+      }
+    }
+    const found = new Set(problems.filter((problem) => problem !== undefined));
+    if (found.size > 0) {
+      throw new Failed([...found].join("; "));
     }
     return {};
   });
