@@ -232,6 +232,19 @@ describe("chairman vendor independence", () => {
     );
   });
 
+  it("takes an answer tagged with the alias its result named", () => {
+    const tagged = (source_model: string) =>
+      chairman.schema.safeParse({
+        question: QUESTION,
+        answers: [
+          { source_model: CLAUDE_SOURCE, text: CLAUDE_ANSWER },
+          { source_model, text: SECOND_ANSWER },
+        ],
+      }).success;
+    expect(tagged(CHAIRMAN_MODEL)).toBe(true);
+    expect(tagged("~~openai/x")).toBe(false);
+  });
+
   it("rejects the call before anything is sent", async () => {
     const { sent, context } = harness();
     const answers = [
