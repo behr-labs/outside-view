@@ -1,0 +1,4 @@
+{
+  "aud": "<your Access application's audience tag>",
+  "allowed_emails": ["<your sign-in address>"]
+}

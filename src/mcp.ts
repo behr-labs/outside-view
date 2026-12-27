@@ -484,7 +484,7 @@ export function buildServer(context: ToolContext): McpServer {
         "abandoned by the client, counted separately), what they cost, including calls nobody waited for, the median and " +
         "95th-percentile time per tool and per model, how often reviews found real disagreement, " +
         "which side the chairman picked, how often answers changed, and the user's ratings. It adds plain warnings when " +
-        "the reviews do not look worth their cost. It reads metadata only and sends nothing anywhere.",
+        "the reviews do not look worth their cost, and names the version and commit this server runs. It reads metadata only and sends nothing anywhere.",
       inputSchema: z.strictObject(statsInput),
       annotations: LOG_READ,
     },

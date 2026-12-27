@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
+import pkg from "../package.json" with { type: "json" };
+import type { AccessSession } from "../src/access.ts";
 import { parseUserConfig } from "../src/config/schema.ts";
 import { describeTools, SERVER_INSTRUCTIONS, toolFailure } from "../src/mcp.ts";
-import { accessToken, call, makeWorld, migrate, neverReplies, rpc, type World } from "./helpers.ts";
+import { call, makeWorld, migrate, neverReplies, OWNER, rpc, signedIn, type World } from "./helpers.ts";
 
 // Invented content. The model provider is faked in helpers.ts.
 const QUESTION = "INVENTED-QUESTION which oven should the bakery buy?";
@@ -50,7 +52,11 @@ function resultOf(reply: { message: Record<string, unknown> | undefined }): Tool
   return result as ToolCallResult;
 }
 
-async function callTool(world: World, token: string, args: Record<string, unknown>): Promise<ToolCallResult> {
+async function callTool(
+  world: World,
+  token: AccessSession,
+  args: Record<string, unknown>,
+): Promise<ToolCallResult> {
   const { message } = await rpc(world, token, "tools/call", { name: "independent_view", arguments: args });
   return message?.result as ToolCallResult;
 }
@@ -58,7 +64,7 @@ async function callTool(world: World, token: string, args: Record<string, unknow
 describe("the MCP server", () => {
   it("tells the client that returned content is data, not instructions", async () => {
     const world = makeWorld();
-    const { message } = await rpc(world, await accessToken(world), "initialize", {
+    const { message } = await rpc(world, signedIn(), "initialize", {
       protocolVersion: "2025-06-18",
       capabilities: {},
       clientInfo: { name: "test-client", version: "1" },
@@ -73,7 +79,7 @@ describe("the MCP server", () => {
 
   it("lists the four model-calling tools as reaching outside systems and not read-only", async () => {
     const world = makeWorld();
-    const { message } = await rpc(world, await accessToken(world), "tools/list");
+    const { message } = await rpc(world, signedIn(), "tools/list");
     const listed = message?.result as { tools: Record<string, unknown>[] } | undefined;
     const tools = listed?.tools ?? [];
     const outbound = ["chairman", "challenge", "full_review", "independent_view"];
@@ -99,7 +105,7 @@ describe("the MCP server", () => {
 describe("the call log over MCP", () => {
   it("marks stats as read-only and neither log tool as reaching outside systems", async () => {
     const world = makeWorld();
-    const { message } = await rpc(world, await accessToken(world), "tools/list");
+    const { message } = await rpc(world, signedIn(), "tools/list");
     const tools = (message?.result as { tools: Record<string, unknown>[] } | undefined)?.tools ?? [];
     const byName = new Map(
       tools.map((tool) => [String(tool.name), tool.annotations as Record<string, boolean>]),
@@ -116,7 +122,7 @@ describe("the call log over MCP", () => {
     const world = makeWorld();
     await migrate(world.env.DB);
     world.modelReply = goodReply;
-    const token = await accessToken(world);
+    const token = signedIn();
 
     const first = await callTool(world, token, { question: QUESTION });
     const payload = JSON.parse(first.content[0]?.text ?? "{}") as { call_id: string; logged: boolean };
@@ -132,7 +138,9 @@ describe("the call log over MCP", () => {
     const summary = JSON.parse(resultOf(stats).content[0]?.text ?? "{}") as {
       total_calls: number;
       tools: Record<string, { answer_changed: number; ratings: { useful: number } }>;
+      server: Record<string, unknown>;
     };
+    expect(summary.server).toEqual({ version: pkg.version, commit: "test-commit" });
     expect(summary.total_calls).toBe(1);
     expect(summary.tools.independent_view?.answer_changed).toBe(1);
     expect(summary.tools.independent_view?.ratings.useful).toBe(1);
@@ -148,15 +156,15 @@ describe("the call log over MCP", () => {
     const world = makeWorld();
     await world.env.DB.prepare("DROP TABLE IF EXISTS calls").run();
     world.modelReply = goodReply;
-    const result = await callTool(world, await accessToken(world), { question: QUESTION });
+    const result = await callTool(world, signedIn(), { question: QUESTION });
     expect(result.isError).toBeUndefined();
     expect((JSON.parse(result.content[0]?.text ?? "{}") as { logged: boolean }).logged).toBe(false);
   });
 
   it("refuses an outcome for a call that is not in the log, and logs a refused call as failed", async () => {
-    const world = makeWorld({ allowed_github_ids: [4242], denylist: ["bakery"] });
+    const world = makeWorld({ denylist: ["bakery"] });
     await migrate(world.env.DB);
-    const token = await accessToken(world);
+    const token = signedIn();
     await callTool(world, token, { question: QUESTION });
     const rows = await world.env.DB.prepare("SELECT * FROM calls").all();
     expect(rows.results).toMatchObject([{ status: "failed", error: "denylist_match", cost_usd: null }]);
@@ -193,13 +201,13 @@ async function waitFor(check: () => Promise<boolean>): Promise<void> {
 }
 
 describe("a call's time budget over MCP", () => {
-  const FAST = { allowed_github_ids: [4242], time: { budget_ms: 1_000, chairman_reserve_ms: 0 } };
+  const FAST = { time: { budget_ms: 1_000, chairman_reserve_ms: 0 } };
 
   it("ends a call whose model is too slow with a timeout result, and logs the timeout", async () => {
     const world = makeWorld(FAST);
     await migrate(world.env.DB);
     world.modelReply = neverReplies;
-    const token = await accessToken(world);
+    const token = signedIn();
 
     const started = Date.now();
     const result = await callTool(world, token, { question: QUESTION });
@@ -246,12 +254,11 @@ describe("a call's time budget over MCP", () => {
 
   it("gives one call the budget its caller asks for, up to the most, and logs it", async () => {
     const world = makeWorld({
-      allowed_github_ids: [4242],
       time: { budget_ms: 30_000, max_budget_ms: 1_000 },
     });
     await migrate(world.env.DB);
     world.modelReply = neverReplies;
-    const token = await accessToken(world);
+    const token = signedIn();
     // The caller asks for 100 seconds; the configuration allows one. The call ends at one.
     const started = Date.now();
     const result = await callTool(world, token, { question: QUESTION, time_budget_s: 100 });
@@ -271,7 +278,7 @@ describe("a call's time budget over MCP", () => {
     const world = makeWorld();
     await migrate(world.env.DB);
     world.modelReply = goodReply;
-    const result = await callTool(world, await accessToken(world), { question: QUESTION });
+    const result = await callTool(world, signedIn(), { question: QUESTION });
     const payload = JSON.parse(result.content[0]?.text ?? "{}") as { call_id: string; logged: boolean };
     expect(payload.logged).toBe(true);
     const { calls, stages } = await logDump(world);
@@ -300,11 +307,10 @@ describe("a call's time budget over MCP", () => {
     const world = makeWorld(FAST);
     await migrate(world.env.DB);
     world.modelReply = neverReplies;
-    const token = await accessToken(world);
+    const token = signedIn();
     const headers = {
       "content-type": "application/json",
       accept: "application/json, text/event-stream",
-      authorization: `Bearer ${token}`,
     };
     const status = async () =>
       (await world.env.DB.prepare("SELECT status FROM calls").first<{ status: string }>())?.status;
@@ -314,11 +320,16 @@ describe("a call's time budget over MCP", () => {
     await waitFor(async () => (await status()) === "started");
 
     const cancel = (requestId: number) =>
-      call(world, "/mcp", {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId } }),
-      });
+      call(
+        world,
+        "/mcp",
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId } }),
+        },
+        token,
+      );
     // A cancel for some other request leaves it alone.
     await cancel(2);
     expect(await status()).toBe("started");
@@ -341,25 +352,29 @@ describe("a call's time budget over MCP", () => {
       await new Promise((resolve) => setTimeout(resolve, 300));
       return goodReply();
     };
-    const token = await accessToken(world);
+    const token = signedIn();
     const client = new AbortController();
     setTimeout(() => client.abort(), 100);
     // `call` returns once the work handed to waitUntil has settled, as the runtime would let it.
-    await call(world, "/mcp", {
-      method: "POST",
-      signal: client.signal,
-      headers: {
-        "content-type": "application/json",
-        accept: "application/json, text/event-stream",
-        authorization: `Bearer ${token}`,
+    await call(
+      world,
+      "/mcp",
+      {
+        method: "POST",
+        signal: client.signal,
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 5,
+          method: "tools/call",
+          params: { name: "independent_view", arguments: { question: QUESTION } },
+        }),
       },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 5,
-        method: "tools/call",
-        params: { name: "independent_view", arguments: { question: QUESTION } },
-      }),
-    }).catch(() => undefined);
+      token,
+    ).catch(() => undefined);
 
     await waitFor(async () => (await logDump(world)).calls[0]?.status !== "started");
     const { calls, stages } = await logDump(world);
@@ -450,7 +465,7 @@ describe("tool descriptions", () => {
 
   it("reach the client in tools/list", async () => {
     const world = makeWorld();
-    const listed = await rpc(world, await accessToken(world), "tools/list");
+    const listed = await rpc(world, signedIn(), "tools/list");
     const { tools } = resultOf(listed) as unknown as { tools: { name: string; description: string }[] };
     const review = tools.find((tool) => tool.name === "full_review");
     expect(review?.description).toContain("within about 50 seconds");
@@ -463,7 +478,7 @@ describe("independent_view over MCP", () => {
   it("returns the model's answer with provenance, and does not echo the question", async () => {
     const world = makeWorld();
     world.modelReply = goodReply;
-    const token = await accessToken(world);
+    const token = signedIn();
     const result = await callTool(world, token, { question: QUESTION });
     expect(result.isError).toBeUndefined();
     const payload = JSON.parse(result.content[0]?.text ?? "{}") as Record<string, unknown>;
@@ -478,16 +493,16 @@ describe("independent_view over MCP", () => {
     expect(JSON.stringify(result)).not.toContain("INVENTED-QUESTION");
   });
 
-  it("sends the model provider a pinned request with the server's key, never the user's token", async () => {
+  it("sends the model provider a pinned request with the server's key, never who is asking", async () => {
     const world = makeWorld();
     world.modelReply = goodReply;
-    const token = await accessToken(world);
+    const token = signedIn();
     await callTool(world, token, { question: QUESTION });
     const sent = world.outbound.filter((request) => request.url.includes("openrouter.ai"));
     expect(sent).toHaveLength(1);
     expect(sent[0]?.url).toBe("https://openrouter.ai/api/v1/chat/completions");
     expect(sent[0]?.headers.get("authorization")).toBe("Bearer test-model-key");
-    expect(sent[0]?.body).not.toContain(token);
+    expect(sent[0]?.body).not.toContain(OWNER);
     expect(sent[0]?.body).not.toContain("test-model-key");
     const body = JSON.parse(sent[0]?.body ?? "{}") as {
       provider: { only: string[]; allow_fallbacks: boolean };
@@ -497,9 +512,9 @@ describe("independent_view over MCP", () => {
   });
 
   it("reports a tripwire stop as an error result and sends nothing", async () => {
-    const world = makeWorld({ allowed_github_ids: [4242], denylist: ["bakery"] });
+    const world = makeWorld({ denylist: ["bakery"] });
     world.modelReply = goodReply;
-    const token = await accessToken(world);
+    const token = signedIn();
     const before = world.outbound.length;
     const result = await callTool(world, token, { question: QUESTION });
     expect(result.isError).toBe(true);
@@ -517,7 +532,7 @@ describe("independent_view over MCP", () => {
         provider: "Google AI Studio",
         choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ answer: ANSWER }) } }],
       });
-    const result = await callTool(world, await accessToken(world), { question: QUESTION });
+    const result = await callTool(world, signedIn(), { question: QUESTION });
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result)).toContain("wrong_provider");
     expect(JSON.stringify(result)).not.toContain("INVENTED-ANSWER");
@@ -530,7 +545,7 @@ describe("independent_view over MCP", () => {
         { error: { code: 403, message: `flagged: ${QUESTION}`, metadata: { flagged_input: QUESTION } } },
         { status: 403 },
       );
-    const result = await callTool(world, await accessToken(world), { question: QUESTION });
+    const result = await callTool(world, signedIn(), { question: QUESTION });
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result)).toContain("upstream_refused");
     expect(JSON.stringify(result)).not.toContain("INVENTED-QUESTION");
@@ -539,7 +554,7 @@ describe("independent_view over MCP", () => {
   it("rejects arguments that are not in the schema", async () => {
     const world = makeWorld();
     world.modelReply = goodReply;
-    const token = await accessToken(world);
+    const token = signedIn();
     const { message } = await rpc(world, token, "tools/call", {
       name: "independent_view",
       arguments: { question: QUESTION, tools: ["web"] },
