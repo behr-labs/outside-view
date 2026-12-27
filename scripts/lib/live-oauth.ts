@@ -253,3 +253,13 @@ export function revocationRequests(clientId: string, tokens: Tokens): readonly U
     form(tokens.accessToken, "access_token"),
   ];
 }
+
+/** The form that asks for new tokens with the refresh token. Refused once the sign-in has ended. */
+export function renewalRequest(clientId: string, refreshToken: string, origin: string): URLSearchParams {
+  return new URLSearchParams({
+    grant_type: "refresh_token",
+    refresh_token: refreshToken,
+    client_id: clientId,
+    resource: `${origin}/mcp`,
+  });
+}

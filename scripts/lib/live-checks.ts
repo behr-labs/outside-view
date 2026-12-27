@@ -9,7 +9,7 @@
 // model gave is looked at for one thing, whether there is one, and is never
 // printed, returned or stored. The ticket is a secret and stays in here.
 
-import { randomToken } from "./live-oauth.ts";
+import { randomToken, readTokens, renewalRequest, revocationRequests, type Tokens } from "./live-oauth.ts";
 
 /** Sends one request to the server. `path` starts with a slash. */
 export type Http = (path: string, init: RequestInit) => Promise<Response>;
@@ -64,6 +64,9 @@ const BUDGET_MARGIN_MS = 60_000;
 const POLL_PAUSE_MS = 1_000;
 /** How often a call that did not get through, or that the server says to repeat, is made again. */
 const SOFT_RETRIES = 3;
+/** A sign-in that was ended can take a while to be refused everywhere. */
+const SETTLE_TRIES = 7;
+const SETTLE_PAUSE_MS = 10_000;
 
 const TICKET = /^(ov1_[0-9a-f-]{36}_)[A-Za-z0-9_-]{43}$/;
 const CODE = /^[a-z_]{1,40}$/;
@@ -315,21 +318,108 @@ export function checkStrangers(deps: LiveDeps): Promise<boolean> {
   });
 }
 
-/** After the sign-in was revoked, its token opens nothing. */
-export function checkSignedOut(deps: LiveDeps, token: string): Promise<boolean> {
+/** What Cloudflare Access answered: the status, and the reply if it was JSON. */
+export interface AccessReply {
+  readonly status: number;
+  readonly body: unknown;
+}
+
+/** The check's own sign-in, with the two addresses at Access that end it and renew it. */
+export interface OwnSignIn {
+  readonly origin: string;
+  readonly clientId: string;
+  readonly tokens: Tokens;
+  readonly revoke: (form: URLSearchParams) => Promise<AccessReply>;
+  readonly token: (form: URLSearchParams) => Promise<AccessReply>;
+}
+
+/** An answer of Access as a status and an OAuth error code. Never its free text. */
+function describeReply({ status, body }: AccessReply): string {
+  const error = typeof body === "object" && body !== null && "error" in body ? body.error : undefined;
+  return `HTTP ${status}${typeof error === "string" && CODE.test(error) ? ` (${error})` : ""}`;
+}
+
+/** Asks Access to end a sign-in. What it answered is noted, and proves nothing either way. */
+async function endSignIn(deps: LiveDeps, signIn: OwnSignIn, tokens: Tokens): Promise<void> {
+  for (const form of revocationRequests(signIn.clientId, tokens)) {
+    let answer: string;
+    try {
+      answer = describeReply(await signIn.revoke(form));
+    } catch {
+      answer = "nothing";
+    }
+    deps.note(`asked Access to end the ${form.get("token_type_hint")}: answered ${answer}`);
+  }
+}
+
+/** Whether the server turns the access token away, looked at for up to a minute. */
+async function accessTokenProblem(deps: LiveDeps, token: string): Promise<string | undefined> {
+  let last = "";
+  for (let tries = 1; tries <= SETTLE_TRIES; tries += 1) {
+    if (tries > 1) {
+      await deps.sleep(SETTLE_PAUSE_MS);
+    }
+    try {
+      const response = await deps.http("/mcp", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+      });
+      await response.body?.cancel();
+      if (response.status === 401) {
+        return undefined;
+      }
+      last = `HTTP ${response.status}`;
+    } catch {
+      last = "nothing";
+    }
+  }
+  return `a minute after it was ended, its access token was answered ${last}, not HTTP 401`;
+}
+
+/** Whether Access refuses to renew the sign-in. If it does renew it, what it gave is ended too. */
+async function renewalProblem(deps: LiveDeps, signIn: OwnSignIn): Promise<string | undefined> {
+  const { refreshToken } = signIn.tokens;
+  if (refreshToken === undefined) {
+    return undefined;
+  }
+  let reply: AccessReply;
+  try {
+    reply = await signIn.token(renewalRequest(signIn.clientId, refreshToken, signIn.origin));
+  } catch {
+    return "Access did not answer whether it can still be renewed";
+  }
+  const renewed = readTokens(reply.body);
+  if (renewed !== null) {
+    await endSignIn(deps, signIn, renewed);
+    return "its refresh token still gave a new access token after it was ended";
+  }
+  const { body } = reply;
+  return typeof body === "object" && body !== null && "error" in body && body.error === "invalid_grant"
+    ? undefined
+    : `asked to renew it, Access answered ${describeReply(reply)}, not invalid_grant`;
+}
+
+/**
+ * Ends the check's own sign-in and proves it by use: the access token opens
+ * nothing and the refresh token gives no new one. Access's answers to the
+ * requests that end it decide nothing. It answers 400 for a token it does not
+ * know, where RFC 7009 has 200, so a token that ended with the one before it
+ * looks like a refusal.
+ */
+export function checkSignInEnds(deps: LiveDeps, signIn: OwnSignIn): Promise<boolean> {
   return attempt(deps, "the check's own sign-in is ended", async () => {
-    const response = await deps.http("/mcp", {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        accept: "application/json, text/event-stream",
-        authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
-    });
-    await response.body?.cancel();
-    if (response.status !== 401) {
-      throw new Failed(`the revoked sign-in was answered HTTP ${response.status}, not 401`);
+    await endSignIn(deps, signIn, signIn.tokens);
+    const problems = [
+      await accessTokenProblem(deps, signIn.tokens.accessToken),
+      await renewalProblem(deps, signIn),
+    ].filter((problem) => problem !== undefined);
+    if (problems.length > 0) {
+      throw new Failed(problems.join("; "));
     }
     return {};
   });

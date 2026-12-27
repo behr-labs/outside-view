@@ -8,12 +8,13 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   type CheckResult,
   checkSignedIn,
-  checkSignedOut,
+  checkSignInEnds,
   checkStrangers,
   describeResult,
   ERASE_AFTER_MS,
   type Http,
   type LiveDeps,
+  type OwnSignIn,
   QUESTION,
   readMessage,
   withAnotherKey,
@@ -42,6 +43,12 @@ const ANSWER =
   `${MARK}-ANSWER two smaller ovens. If one fails the bakery keeps trading, and different ` +
   "products can bake at different temperatures at the same time.";
 const TOKEN = "invented-access-token";
+const REFRESH = "invented-refresh-token";
+const RENEWED = "invented-renewed-token";
+const UNKNOWN_TOKEN = {
+  status: 400,
+  body: { error: "invalid_grant", error_description: "Invalid access token" },
+};
 const REDIRECT = "http://127.0.0.1:49152/callback";
 const CHECKS = [
   "the tool list has get_review and `background`",
@@ -89,17 +96,27 @@ interface Run {
   readonly notes: string[];
   /** Every request body the checks sent, as text. */
   readonly sent: string[];
-  /** Ends the sign-in, as a revocation at Access does. */
-  readonly signOut: () => void;
+  /** The sign-in at an Access that answers 400 for a token it does not know, as the real one does. */
+  readonly signIn: OwnSignIn;
 }
 
 /** The check's surroundings: requests go to the Worker's code, and a long sleep lets erasures fall due. */
-function runFor(world: World, options: { erase?: boolean; http?: (real: Http) => Http } = {}): Run {
+function runFor(
+  world: World,
+  options: {
+    erase?: boolean;
+    http?: (real: Http) => Http;
+    /** The tokens Access really ends when asked to. By default the first one ends the whole sign-in. */
+    ends?: "all" | "access only" | "none";
+  } = {},
+): Run {
   const results: CheckResult[] = [];
   const notes: string[] = [];
   const sent: string[] = [];
   let skipped = 0;
+  const ends = options.ends ?? "all";
   let open = true;
+  let renewable = true;
   // Access's part: no valid token, and none of the Worker's code runs.
   const real: Http = async (path, init) => {
     sent.push(typeof init.body === "string" ? init.body : "");
@@ -111,8 +128,23 @@ function runFor(world: World, options: { erase?: boolean; http?: (real: Http) =>
     results,
     notes,
     sent,
-    signOut: () => {
-      open = false;
+    signIn: {
+      origin: ORIGIN,
+      clientId: "client-1",
+      tokens: { accessToken: TOKEN, refreshToken: REFRESH },
+      revoke: async (form) => {
+        const refresh = form.get("token") === REFRESH;
+        const known = refresh ? renewable && ends === "all" : open && ends !== "none";
+        if (known) {
+          open = false;
+          renewable = !refresh && renewable;
+        }
+        return known ? { status: 200, body: undefined } : UNKNOWN_TOKEN;
+      },
+      token: async (form) => {
+        const ok = renewable && form.get("grant_type") === "refresh_token";
+        return ok ? { status: 200, body: { access_token: RENEWED } } : UNKNOWN_TOKEN;
+      },
     },
     deps: {
       http: options.http === undefined ? real : options.http(real),
@@ -168,8 +200,7 @@ describe("the live check, against the Worker's own code", () => {
     expect(asked).toHaveLength(1);
     expect(asked[0]?.body).toContain(QUESTION);
 
-    run.signOut();
-    expect(await checkSignedOut(run.deps, TOKEN)).toBe(true);
+    expect(await checkSignInEnds(run.deps, run.signIn)).toBe(true);
 
     const reported = JSON.stringify([run.results, run.notes]);
     expect(reported).not.toContain(MARK);
@@ -178,10 +209,46 @@ describe("the live check, against the Worker's own code", () => {
     expect(reported).not.toContain("bakery");
   });
 
-  it("says so when a signed-in token is still accepted after it should have been ended", async () => {
+  it("goes by whether the sign-in still works, not by what Access answers when asked to end it", async () => {
     const run = runFor(world);
-    expect(await checkSignedOut(run.deps, TOKEN)).toBe(false);
-    expect(run.results[0]?.problem).toBe("the revoked sign-in was answered HTTP 200, not 401");
+    expect(await checkSignInEnds(run.deps, run.signIn)).toBe(true);
+    // The first request ended the whole sign-in, so the second names a token Access no longer knows.
+    expect(run.notes).toEqual([
+      "asked Access to end the refresh_token: answered HTTP 200",
+      "asked Access to end the access_token: answered HTTP 400 (invalid_grant)",
+    ]);
+    expect(run.results).toMatchObject([{ check: "the check's own sign-in is ended", ok: true }]);
+  });
+
+  it("says so when the sign-in can still be renewed, and ends what it was given", async () => {
+    const run = runFor(world, { ends: "access only" });
+    expect(await checkSignInEnds(run.deps, run.signIn)).toBe(false);
+    expect(run.results[0]?.problem).toBe(
+      "its refresh token still gave a new access token after it was ended",
+    );
+    expect(run.notes).toHaveLength(3);
+    expect(JSON.stringify([run.results, run.notes])).not.toContain("invented-");
+  });
+
+  it("says so when nothing was ended", async () => {
+    const run = runFor(world, { ends: "none" });
+    expect(await checkSignInEnds(run.deps, run.signIn)).toBe(false);
+    expect(run.results[0]?.problem).toBe(
+      "a minute after it was ended, its access token was answered HTTP 200, not HTTP 401; " +
+        "its refresh token still gave a new access token after it was ended",
+    );
+  });
+
+  it("does not pass when Access cannot be reached or answers something else", async () => {
+    const run = runFor(world);
+    const away = () => Promise.reject(new Error("invented"));
+    expect(await checkSignInEnds(run.deps, { ...run.signIn, token: away })).toBe(false);
+    expect(run.results[0]?.problem).toBe("Access did not answer whether it can still be renewed");
+    const odd = async () => ({ status: 503, body: undefined });
+    expect(await checkSignInEnds(run.deps, { ...run.signIn, token: odd })).toBe(false);
+    expect(run.results[1]?.problem).toBe("asked to renew it, Access answered HTTP 503, not invalid_grant");
+    expect(await checkSignInEnds(run.deps, { ...run.signIn, revoke: away })).toBe(true);
+    expect(run.notes.at(-1)).toBe("asked Access to end the access_token: answered nothing");
   });
 
   it("fails the collection when the model gives nothing, and still checks the wrong key and the log", async () => {

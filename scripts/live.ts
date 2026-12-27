@@ -31,7 +31,7 @@ import { join } from "node:path";
 import {
   type CheckResult,
   checkSignedIn,
-  checkSignedOut,
+  checkSignInEnds,
   checkStrangers,
   type Http,
   type LiveDeps,
@@ -47,7 +47,6 @@ import {
   readEndpoints,
   readTokens,
   registrationRequest,
-  revocationRequests,
   ServerAddressError,
   type SignIn,
   serverOrigin,
@@ -60,9 +59,6 @@ import { capture, fail, outDir, writeResult } from "./lib/run.ts";
 const REQUEST_TIMEOUT_MS = 120_000;
 /** How long the check waits for the sign-in to come back from the browser. */
 const SIGN_IN_TIMEOUT_MS = 5 * 60_000;
-/** A revoked sign-in can take a while to be seen everywhere. */
-const SETTLE_TRIES = 7;
-const SETTLE_PAUSE_MS = 10_000;
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -274,19 +270,6 @@ async function signIn(): Promise<SignedIn | string> {
   }
 }
 
-/** Ends the sign-in. True if every token was taken back. */
-async function signOut({ clientId, endpoints, tokens }: SignedIn): Promise<boolean> {
-  let ended = true;
-  for (const form of revocationRequests(clientId, tokens)) {
-    try {
-      ended = (await ask(endpoints.revoke, { method: "POST", body: form })).status === 200 && ended;
-    } catch {
-      ended = false;
-    }
-  }
-  return ended;
-}
-
 let commit: string | undefined;
 if (await checkStrangers(deps)) {
   const startedAt = Date.now();
@@ -306,32 +289,14 @@ if (await checkStrangers(deps)) {
         deps.note("the deployed commit is not this checkout's HEAD");
       }
     } finally {
-      const check = "the check's own sign-in is ended";
-      if (await signOut(session)) {
-        const quiet: LiveDeps = { ...deps, report: () => undefined };
-        let ended = false;
-        for (let tries = 1; !ended && tries <= SETTLE_TRIES; tries += 1) {
-          if (tries > 1) {
-            await sleep(SETTLE_PAUSE_MS);
-          }
-          ended = await checkSignedOut(quiet, session.tokens.accessToken);
-        }
-        report(
-          ended
-            ? { check, ok: true }
-            : {
-                check,
-                ok: false,
-                problem: "its token still opened the server a minute after it was revoked",
-              },
-        );
-      } else {
-        report({
-          check,
-          ok: false,
-          problem: "the request to end it was not taken. It runs out by itself",
-        });
-      }
+      const { clientId, endpoints, tokens } = session;
+      await checkSignInEnds(deps, {
+        origin: server,
+        clientId,
+        tokens,
+        revoke: (body) => ask(endpoints.revoke, { method: "POST", body }),
+        token: (body) => ask(endpoints.token, { method: "POST", body }),
+      });
     }
   }
 }
