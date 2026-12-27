@@ -6,6 +6,14 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **The chairman follows the newest GPT Astra.** The default `models.chairman` is now OpenRouter's alias `~openai/gpt-astra-latest` in place of `openai/gpt-6.2-astra`; today it stands for GPT-6.3 Astra, at the same price. A new release that Azure serves is used without an update here. The pin to Azure, the retention requirement and the check of who answered are unchanged: a reply counts only if it names a numbered version of that same family. Each result and the call log name the version. Any of the three models can be set to such an alias, and the vendor rule sees through it. To stay on one version, set `models.chairman` to its ID. Skill upload needed: no; run `just smoke`, then `just deploy`.
+
+### Fixed
+
+- **OpenAI models on Azure are reported as `safety`, not `zdr`.** OpenRouter's public list now marks those endpoints as keeping prompts for abuse monitoring (not training), so the `zdr` label on chairman results was no longer true. The routing request is the same as before; the label, the README and the invariants now say what happens. Skill upload needed: no.
+
 ### Removed
 
 - **`CLAUDE.standard.md`.** It held the maintainer's own working rules (merge policy, labels, machines), which are no use to a contributor or a fork and read as instructions to their agents. `CLAUDE.md` keeps the project's build, test and security rules. Skill upload needed: no; nothing to deploy.

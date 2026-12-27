@@ -8,7 +8,7 @@
   "region": "global",
   "models": {
     "second": "google/gemini-4-neon",
-    "chairman": "openai/gpt-6.2-astra",
+    "chairman": "~openai/gpt-astra-latest",
     "chairman_fallback": "openai/gpt-6.2-sol"
   },
   "caps": {

@@ -17,6 +17,7 @@
 
 import { z } from "zod";
 import {
+  isRequestedModel,
   type ModelPolicy,
   type OutputMode,
   policyFor,
@@ -381,16 +382,6 @@ const completionSchema = z.object({
 
 function sameProvider(served: string, expected: string): boolean {
   return served.trim().toLowerCase() === expected.toLowerCase();
-}
-
-/** True for the requested model ID itself, or that ID with a date suffix such as -20260131. */
-function isRequestedModel(served: string, requested: string): boolean {
-  const a = served.trim().toLowerCase();
-  const b = requested.toLowerCase();
-  if (a === b) {
-    return true;
-  }
-  return a.startsWith(b) && /^-\d{4}-?\d{2}-?\d{2}$/.test(a.slice(b.length));
 }
 
 /** Parses reply text as JSON, tolerating a Markdown code fence around it. */

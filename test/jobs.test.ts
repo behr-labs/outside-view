@@ -30,7 +30,16 @@ import { computeStats, lostJobsWarning } from "../src/stats.ts";
 import { JobError } from "../src/tools/failure.ts";
 import { toolNamed } from "../src/tools/registry.ts";
 import { type ToolContext, ToolInputError } from "../src/tools/shared.ts";
-import { ALLOWED_ID, accessToken, makeWorld, migrate, OTHER_ID, rpc, type World } from "./helpers.ts";
+import {
+  ALLOWED_ID,
+  accessToken,
+  makeWorld,
+  migrate,
+  OTHER_ID,
+  rpc,
+  servedModel,
+  type World,
+} from "./helpers.ts";
 
 // Invented content. The model provider is faked in helpers.ts. Every piece of
 // content carries MARK, so one search finds any of it where it must not be.
@@ -69,7 +78,7 @@ function reviewReplies(init?: RequestInit): Response {
       would_change_my_mind: `${MARK} energy prices.`,
     });
   }
-  return reply(body.model, "Azure", {
+  return reply(servedModel(body.model), "Azure", {
     agreed_points: [`${MARK} both ovens would work.`],
     disagreements: [
       {
@@ -264,7 +273,9 @@ describe("a background job", () => {
     // The second model and then the chairman, each asked once.
     const asked = world.outbound.filter((request) => request.url.includes("openrouter.ai"));
     expect(
-      asked.map((request) => (JSON.parse(request.body) as { model: string }).model.split("/")[0]),
+      asked.map(
+        (request) => (JSON.parse(request.body) as { model: string }).model.replace("~", "").split("/")[0],
+      ),
     ).toEqual(["google", "openai"]);
   });
 

@@ -18,9 +18,13 @@ import {
   DEFAULT_WEB,
 } from "./defaults.ts";
 
+// A model ID, or an OpenRouter alias for the newest model of a family: "~vendor/family-latest".
 const modelId = z
   .string()
-  .regex(/^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._:-]*$/i, "must look like vendor/model");
+  .regex(
+    /^(?:[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._:-]*|~[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*-latest)$/i,
+    "must look like vendor/model or ~vendor/family-latest",
+  );
 const lensName = z.string().regex(/^[a-z][a-z0-9_]{0,39}$/, "lower-case letters, digits and underscores");
 const share = z.number().min(0).max(1);
 const effort = z.enum(["low", "medium", "high", "xhigh"]);

@@ -4,6 +4,7 @@ import { parseUserConfig } from "../src/config/schema.ts";
 import { GuardError } from "../src/guard.ts";
 import { ModelCallError } from "../src/openrouter/client.ts";
 import { runIndependentView, ToolInputError } from "../src/tools/independent-view.ts";
+import { servedModel } from "./helpers.ts";
 
 // Invented content throughout. The model provider is mocked.
 const QUESTION = "INVENTED-QUESTION should we lease or buy the delivery vans?";
@@ -32,7 +33,7 @@ function harness(rawConfig: Record<string, unknown> = {}, model = "google/gemini
     fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
       sent.push({ url: String(input), body: JSON.parse(String(init?.body)) as Record<string, unknown> });
       return Response.json({
-        model: `${model}-20260101`,
+        model: servedModel(model),
         provider: model.startsWith("google/") ? "Google" : "Azure",
         choices: [{ finish_reason: "stop", message: { content: JSON.stringify(reply) } }],
         usage: { prompt_tokens: 5, completion_tokens: 9, cost: 0.002 },
@@ -108,13 +109,13 @@ describe("independent_view", () => {
   });
 
   it("honours effort and an allowlisted model override", async () => {
-    const { sent, context } = harness({}, "openai/gpt-6.2-astra");
+    const { sent, context } = harness({}, "~openai/gpt-astra-latest");
     const result = await runIndependentView(
-      { question: QUESTION, effort: "high", model: "openai/gpt-6.2-astra" },
+      { question: QUESTION, effort: "high", model: "~openai/gpt-astra-latest" },
       context,
     );
-    expect(sent[0]?.body.model).toBe("openai/gpt-6.2-astra");
-    expect(result.retention).toBe("zdr");
+    expect(sent[0]?.body.model).toBe("~openai/gpt-astra-latest");
+    expect(result.retention).toBe("safety");
     expect(result.effort).toBe("high");
   });
 

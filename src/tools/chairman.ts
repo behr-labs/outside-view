@@ -25,7 +25,8 @@ export const CLAUDE_SOURCE = "anthropic/claude";
 
 const sourceModel = z
   .string()
-  .regex(/^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._:-]*$/i)
+  // The mark of a "latest" alias is allowed: a result names its model that way when the alias was asked for.
+  .regex(/^~?[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._:-]*$/i)
   .describe(`Who wrote the answer, as vendor/model. Use "${CLAUDE_SOURCE}" for your own answer.`);
 
 export const chairmanInput = {
