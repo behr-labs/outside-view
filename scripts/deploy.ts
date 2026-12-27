@@ -3,29 +3,24 @@
 // Refuses a working tree with uncommitted changes and any branch but main,
 // applies pending D1 migrations if the config declares a database, deploys
 // with the commit passed to the Worker as a variable, then prints the Worker
-// URL, what the connector dialog in claude.ai asks for (the connector URL and
-// the client ID `just client` saved on this computer) and the three values a
-// GitHub OAuth app needs. The addresses are written to deploy.json in the
-// output directory.
+// URL and what the connector dialog in claude.ai asks for. The addresses are
+// written to deploy.json in the output directory.
 //
 // It prints all of this on every deploy, so the instructions are always in
-// one place. It never makes a client: that is `just client`.
+// one place. It never touches the Access application or who may sign in.
 //
-// Wrangler runs without a terminal attached on purpose: when it creates KV or
-// D1 resources interactively it writes their IDs back into wrangler.jsonc, and
+// Wrangler runs without a terminal attached on purpose: when it creates the
+// D1 database interactively it writes its ID back into wrangler.jsonc, and
 // resource IDs must stay out of tracked files.
 
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { connectorInstructions } from "./lib/connector.ts";
 import { capture, fail, WRANGLER, writeResult } from "./lib/run.ts";
-import { connectorInstructions, savedClientId } from "./lib/saved-clients.ts";
-import { loadSavedClients } from "./lib/saved-clients-file.ts";
-import { workerName } from "./lib/store-client.ts";
 
 const CONFIG_FILE = "wrangler.jsonc";
 const MIGRATIONS_DIR = "migrations";
-const OAUTH_APP_NAME = "Outside View";
 
 function git(args: readonly string[]): string {
   const result = capture(["git", ...args]);
@@ -88,8 +83,6 @@ if (git(["status", "--porcelain"]) !== "") {
   fail("deploy: the working tree has uncommitted changes. Commit or stash them first.");
 }
 const commit = git(["rev-parse", "HEAD"]);
-// Read before anything is deployed: the saved client IDs are kept by Worker name.
-const worker = workerName();
 
 const scratch = mkdtempSync(join(tmpdir(), "outside-view-deploy-"));
 const outputFile = join(scratch, "wrangler-output.ndjson");
@@ -120,11 +113,6 @@ try {
     commit,
     worker_url: url,
     connector_url: `${url}/mcp`,
-    github_oauth_app: {
-      application_name: OAUTH_APP_NAME,
-      homepage_url: url,
-      authorization_callback_url: `${url}/callback`,
-    },
   };
   const path = writeResult("deploy.json", result);
 
@@ -132,19 +120,12 @@ try {
   console.log(`Worker URL:     ${result.worker_url}`);
   console.log(`Connector URL:  ${result.connector_url}`);
   console.log("");
-  const saved = loadSavedClients();
-  for (const line of connectorInstructions({
-    connectorUrl: result.connector_url,
-    claudeClientId: savedClientId(saved, worker, "claude"),
-    claudeCodeClientId: savedClientId(saved, worker, "claude-code"),
-  })) {
+  for (const line of connectorInstructions(result.connector_url)) {
     console.log(line);
   }
   console.log("");
-  console.log("GitHub OAuth app, first setup only (Settings > Developer settings > OAuth Apps > New):");
-  console.log(`  Application name:            ${result.github_oauth_app.application_name}`);
-  console.log(`  Homepage URL:                ${result.github_oauth_app.homepage_url}`);
-  console.log(`  Authorization callback URL:  ${result.github_oauth_app.authorization_callback_url}`);
+  console.log("First setup only: the Worker refuses everyone until its Access application exists and");
+  console.log("`just access` has said who may sign in (INSTALL.md, steps 4 and 5).");
   console.log("");
   console.log(`Written to ${path}`);
 } finally {

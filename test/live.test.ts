@@ -7,10 +7,9 @@ import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   type CheckResult,
-  checkHealth,
   checkSignedIn,
   checkSignedOut,
-  checkSignInRequired,
+  checkStrangers,
   describeResult,
   ERASE_AFTER_MS,
   type Http,
@@ -22,9 +21,13 @@ import {
 import {
   authorizeUrl,
   challengeFor,
+  newVerifier,
   readCallback,
+  readClientId,
+  readEndpoints,
   readTokens,
-  revocationRequest,
+  registrationRequest,
+  revocationRequests,
   ServerAddressError,
   type SignIn,
   serverOrigin,
@@ -42,6 +45,7 @@ const TOKEN = "invented-access-token";
 const REDIRECT = "http://127.0.0.1:49152/callback";
 const CHECKS = [
   "the tool list has get_review and `background`",
+  "stats says which version is running",
   "a background call returns a ticket at once",
   "get_review hands over the result",
   "the result is handed over once more within the minute",
@@ -101,7 +105,7 @@ function runFor(world: World, options: { erase?: boolean; http?: (real: Http) =>
     sent.push(typeof init.body === "string" ? init.body : "");
     return open && new Headers(init.headers).get("authorization") === `Bearer ${TOKEN}`
       ? call(world, path, init, signedIn())
-      : new Response(null, { status: 401, headers: { "www-authenticate": "Bearer" } });
+      : new Response(null, { status: 401 });
   };
   return {
     results,
@@ -143,11 +147,12 @@ describe("the live check, against the Worker's own code", () => {
 
   it("passes every check on a healthy server, and reports no content, ticket or token", async () => {
     const run = runFor(world);
-    expect(await checkSignInRequired(run.deps)).toBe(true);
-    await checkSignedIn(run.deps, TOKEN);
+    world.env.COMMIT = "abcdef0123456789";
+    expect(await checkStrangers(run.deps)).toBe(true);
+    expect(await checkSignedIn(run.deps, TOKEN)).toBe("abcdef0123456789");
     expect(run.results.filter((result) => !result.ok)).toEqual([]);
     expect(run.results.map((result) => result.check)).toEqual([
-      "a call without sign-in is refused",
+      "a stranger is turned away before the server's code runs",
       ...CHECKS,
     ]);
     expect(run.results.find((result) => result.check === "get_review hands over the result")).toMatchObject({
@@ -262,21 +267,47 @@ describe("the live check, against the Worker's own code", () => {
     await checkSignedIn(run.deps, "invented-token");
     expect(run.results.map((result) => [result.check, result.problem])).toEqual([
       [CHECKS[0], "the tool list lacks get_review: is this deploy the newest code?"],
-      [CHECKS[1], "the server started no job (invalid_input)"],
-      [CHECKS[2], "not run: no job was started"],
+      [CHECKS[1], "stats does not say which version is running: is this deploy the newest code?"],
+      [CHECKS[2], "the server started no job (invalid_input)"],
       [CHECKS[3], "not run: no job was started"],
       [CHECKS[4], "not run: no job was started"],
       [CHECKS[5], "not run: no job was started"],
       [CHECKS[6], "not run: no job was started"],
+      [CHECKS[7], "not run: no job was started"],
     ]);
     expect(JSON.stringify(run.results)).not.toContain(MARK);
+  });
+
+  it.each([
+    ["the server's own refusal", () => call(makeWorld(), "/mcp")],
+    ["a page", async () => new Response("hello")],
+    [
+      "a redirect to anywhere but Access",
+      async () =>
+        new Response(null, { status: 302, headers: { location: "https://cloudflareaccess.com.example/" } }),
+    ],
+  ])("fails when a stranger is answered with %s", async (_label, answer) => {
+    const run = runFor(world, { http: () => answer });
+    expect(await checkStrangers(run.deps)).toBe(false);
+    expect(String(run.results[0]?.problem)).toContain("is Cloudflare Access in front of the whole Worker");
+  });
+
+  it("takes Access's own sign-in page as a refusal, but not one address left open", async () => {
+    const page: Http = async () =>
+      new Response(null, { status: 302, headers: { location: "https://team.cloudflareaccess.com/login" } });
+    expect(await checkStrangers(runFor(world, { http: () => page }).deps)).toBe(true);
+    const open: Http = (path, init) =>
+      path === "/health" ? Promise.resolve(new Response("{}")) : page(path, init);
+    const run = runFor(world, { http: () => open });
+    expect(await checkStrangers(run.deps)).toBe(false);
+    expect(String(run.results[0]?.problem)).toContain("GET /health");
   });
 
   it("reports a server that cannot be reached without the error's own text", async () => {
     const down: Http = () =>
       Promise.reject(new TypeError(`${MARK} fetch failed`, { cause: { code: "ECONNREFUSED" } }));
     const run = runFor(world, { http: () => down });
-    expect(await checkHealth(run.deps)).toEqual({ ok: false, commit: undefined });
+    expect(await checkStrangers(run.deps)).toBe(false);
     expect(run.results[0]?.problem).toBe("the request did not get through (ECONNREFUSED)");
   });
 
@@ -337,14 +368,13 @@ describe("the live check's own pieces", () => {
   it.each([
     ["https://worker.example", "https://worker.example"],
     ["  https://worker.example/mcp?x=1  ", "https://worker.example"],
-    ["http://localhost:8787/", "http://localhost:8787"],
-    ["http://127.0.0.1:8787", "http://127.0.0.1:8787"],
   ])("takes %j as the server %s", (text, origin) => {
     expect(serverOrigin(text)).toBe(origin);
   });
 
   it.each([
     "http://worker.example",
+    "http://localhost:8787",
     "https://user:secret@worker.example",
     "ftp://worker.example",
     "worker.example",
@@ -356,13 +386,14 @@ describe("the live check's own pieces", () => {
   it("puts the challenge in the address to open, never the verifier", async () => {
     const request: SignIn = {
       origin: ORIGIN,
+      authorize: "https://team.cloudflareaccess.com/authorization",
       clientId: "invented-client-0001",
       redirectUri: REDIRECT,
       state: "invented-state",
       verifier: "invented-verifier-".padEnd(64, "v"),
     };
     const url = new URL(await authorizeUrl(request));
-    expect(url.origin + url.pathname).toBe(`${ORIGIN}/authorize`);
+    expect(url.origin + url.pathname).toBe("https://team.cloudflareaccess.com/authorization");
     expect(url.searchParams.get("code_challenge")).toBe(await challengeFor(request.verifier));
     // The worked example of RFC 7636, appendix B.
     expect(await challengeFor("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")).toBe(
@@ -397,15 +428,75 @@ describe("the live check's own pieces", () => {
     }
   });
 
-  it("ends a sign-in by its refresh token when it has one, and by its access token when not", () => {
-    expect(
-      Object.fromEntries(revocationRequest("client-1", { accessToken: "a", refreshToken: "r" })),
-    ).toEqual({ token: "r", token_type_hint: "refresh_token", client_id: "client-1" });
-    expect(
-      Object.fromEntries(revocationRequest("client-1", { accessToken: "a", refreshToken: undefined })),
-    ).toEqual({ token: "a", token_type_hint: "access_token", client_id: "client-1" });
+  it("ends a sign-in by its refresh token first, then its access token", () => {
+    const forms = (refreshToken: string | undefined) =>
+      revocationRequests("client-1", { accessToken: "a", refreshToken }).map((form) =>
+        Object.fromEntries(form),
+      );
+    const access = { token: "a", token_type_hint: "access_token", client_id: "client-1" };
+    expect(forms("r")).toEqual([
+      { token: "r", token_type_hint: "refresh_token", client_id: "client-1" },
+      access,
+    ]);
+    expect(forms(undefined)).toEqual([access]);
     expect(readTokens({ access_token: "a" })).toEqual({ accessToken: "a", refreshToken: undefined });
     expect(readTokens({ refresh_token: "r" })).toBeNull();
     expect(readTokens("a")).toBeNull();
+  });
+
+  const team = "https://team.cloudflareaccess.com/oauth";
+  const published = {
+    issuer: "https://team.cloudflareaccess.com",
+    authorization_endpoint: `${team}/authorization`,
+    token_endpoint: `${team}/token`,
+    registration_endpoint: `${team}/registration`,
+    revocation_endpoint: `${ORIGIN}/revoke`,
+  };
+
+  it("finds Access's addresses in what the server publishes", () => {
+    expect(readEndpoints(published, ORIGIN)).toEqual({
+      authorize: `${team}/authorization`,
+      token: `${team}/token`,
+      register: `${team}/registration`,
+      revoke: `${ORIGIN}/revoke`,
+    });
+  });
+
+  it.each([
+    "http://team.cloudflareaccess.com/token",
+    "https://cloudflareaccess.com.example/token",
+    "https://evilcloudflareaccess.com/token",
+    "https://other.example/token",
+    "https://user:secret@team.cloudflareaccess.com/token",
+    "https://team.cloudflareaccess.com:8443/token",
+    "not a url",
+    7,
+    undefined,
+  ])("sends no sign-in to %j", (address) => {
+    expect(readEndpoints({ ...published, token_endpoint: address }, ORIGIN)).toBeNull();
+    expect(readEndpoints({ ...published, authorization_endpoint: address }, ORIGIN)).toBeNull();
+  });
+
+  it("registers as a public client with this computer's port alone, and reads the ID it is given", () => {
+    expect(registrationRequest(REDIRECT)).toMatchObject({
+      redirect_uris: [REDIRECT],
+      token_endpoint_auth_method: "none",
+    });
+    expect(readClientId({ client_id: "abc.def" })).toBe("abc.def");
+    for (const bad of [null, "abc", {}, { client_id: "" }, { client_id: 7 }, { client_id: "a b" }]) {
+      expect(readClientId(bad)).toBeNull();
+    }
+  });
+
+  it("makes a verifier whose challenge starts with a letter or a digit", async () => {
+    // Challenges of invented verifiers: the loop has to pass over the ones that start with "-" or "_".
+    let made = 0;
+    const seen: string[] = [];
+    for (let n = 0; n < 200; n += 1) {
+      const verifier = await newVerifier(() => `invented-${made++}`);
+      seen.push((await challengeFor(verifier)).slice(0, 1));
+    }
+    expect(seen.every((first) => /[A-Za-z0-9]/.test(first))).toBe(true);
+    expect(made).toBeGreaterThan(200);
   });
 });

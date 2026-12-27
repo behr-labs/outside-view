@@ -2,65 +2,65 @@
 //
 // `just smoke` checks the model provider from this computer and never touches
 // the deployed Worker. This does the opposite: it talks only to the deployed
-// Worker, the way an app does. It checks that the server answers, that a call
-// with no sign-in is refused, that the tool list is the current one, and then
-// runs one background call from start to finish: a ticket at once, the result
-// through get_review, the result once more within the minute, nothing for a
-// ticket with the wrong key, and nothing for anyone a minute after the result
-// was collected. That one call is to the second model at low effort, with
+// Worker, the way an app does. It checks that a stranger is turned away by
+// Cloudflare Access on every address, that the tool list is the current one and
+// which commit is running. Then it runs one background call from start to
+// finish: a ticket at once, the result through get_review, the result once more
+// within the minute, nothing for a ticket with the wrong key, and nothing for
+// anyone a minute after the result was collected. That one call is to the second model at low effort, with
 // fixed, harmless test material: a few US cents.
 //
-// It signs in the way an app does, with no way in of its own: it opens the
-// server's consent page in the browser, and you allow it and sign in with
-// GitHub as an account on the allowlist. What the server gives it is held in
-// this process's memory only and revoked before it exits.
+// It signs in the way an app does, with no way in of its own: it registers
+// itself with Cloudflare Access as a client for this one run and opens the
+// sign-in page in the browser, and you allow it as an account on the
+// allowlist. That needs loopback clients allowed on the Access application.
+// What it is given is held in this process's memory only and revoked before it
+// exits.
 //
 // It prints and writes metadata only (live.json in the output directory):
 // never a question, an answer, a ticket or a token.
 //
 // The server's address comes from OUTSIDE_VIEW_URL if set, otherwise from the
-// deploy.json that `just deploy` wrote on this computer. The client it signs
-// in as is made on the first run (through Wrangler, as `just client` does) and
-// remembered in live-client.json in the private folder.
+// deploy.json that `just deploy` wrote on this computer.
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { CLIENT_PRESETS } from "./lib/client-record.ts";
 import {
   type CheckResult,
-  checkHealth,
   checkSignedIn,
   checkSignedOut,
-  checkSignInRequired,
+  checkStrangers,
   type Http,
   type LiveDeps,
 } from "./lib/live-checks.ts";
 import {
   authorizeUrl,
+  type Endpoints,
+  METADATA_PATH,
+  newVerifier,
   randomToken,
   readCallback,
+  readClientId,
+  readEndpoints,
   readTokens,
-  revocationRequest,
+  registrationRequest,
+  revocationRequests,
   ServerAddressError,
   type SignIn,
   serverOrigin,
   type Tokens,
   tokenRequest,
 } from "./lib/live-oauth.ts";
-import { PRIVATE_DIR } from "./lib/private-files.ts";
 import { capture, fail, outDir, writeResult } from "./lib/run.ts";
-import { storeNewClient } from "./lib/store-client.ts";
 
-const CLIENT_FILE = `${PRIVATE_DIR}/live-client.json`;
-const CLIENT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{15,63}$/;
 /** A get_review call waits up to 50 seconds on the server. */
 const REQUEST_TIMEOUT_MS = 120_000;
 /** How long the check waits for the sign-in to come back from the browser. */
 const SIGN_IN_TIMEOUT_MS = 5 * 60_000;
-/** A new client, and a revoked sign-in, can take about a minute to be seen everywhere. */
+/** A revoked sign-in can take a while to be seen everywhere. */
 const SETTLE_TRIES = 7;
 const SETTLE_PAUSE_MS = 10_000;
 
@@ -92,40 +92,6 @@ function origin(): string {
       `live: ${error instanceof ServerAddressError ? error.message : "the server's address could not be read"}.`,
     );
   }
-}
-
-/** The client remembered for this server, if there is one. */
-function rememberedClient(server: string): string | undefined {
-  if (!existsSync(CLIENT_FILE)) {
-    return undefined;
-  }
-  let stored: unknown;
-  try {
-    stored = JSON.parse(readFileSync(CLIENT_FILE, "utf8"));
-  } catch {
-    fail(`live: ${CLIENT_FILE} is not JSON. Delete it and run this again.`);
-  }
-  if (typeof stored !== "object" || stored === null || !("server" in stored) || !("client_id" in stored)) {
-    return undefined;
-  }
-  return stored.server === server && typeof stored.client_id === "string" && CLIENT_ID.test(stored.client_id)
-    ? stored.client_id
-    : undefined;
-}
-
-function newClient(server: string): string {
-  const preset = CLIENT_PRESETS.live;
-  if (preset === undefined) {
-    fail("live: the live client preset is missing.");
-  }
-  console.log("live: making a client for this check (first run for this server) ...");
-  const clientId = storeNewClient(preset);
-  mkdirSync(PRIVATE_DIR, { recursive: true, mode: 0o700 });
-  // Not a secret: a client ID grants nothing. Kept private because it sits beside the server's address.
-  writeFileSync(CLIENT_FILE, `${JSON.stringify({ server, client_id: clientId }, null, 2)}\n`, {
-    mode: 0o600,
-  });
-  return clientId;
 }
 
 interface Listener {
@@ -204,7 +170,30 @@ function openInBrowser(url: string): void {
 const server = origin();
 const http: Http = (path, init) =>
   // A redirect is never followed: the token goes to this server and nowhere else.
-  fetch(`${server}${path}`, { ...init, redirect: "error", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  fetch(`${server}${path}`, { redirect: "error", ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+
+/** One request to Cloudflare Access. Gives the status and the JSON reply, if it is one. */
+async function ask(
+  url: string,
+  init: { readonly method?: string; readonly body?: URLSearchParams | string } = {},
+): Promise<{ status: number; body: unknown }> {
+  const response = await fetch(url, {
+    ...init,
+    headers: {
+      accept: "application/json",
+      ...(typeof init.body === "string" ? { "content-type": "application/json" } : {}),
+    },
+    redirect: "error",
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    body = undefined;
+  }
+  return { status: response.status, body };
+}
 
 const checks: CheckResult[] = [];
 function report(result: CheckResult): void {
@@ -220,8 +209,14 @@ const deps: LiveDeps = {
   note: (text) => console.log(`live:         ${text}`),
 };
 
-/** Signs in through the browser. Returns the tokens, or the fixed text of what went wrong. */
-async function signIn(clientId: string): Promise<Tokens | string> {
+interface SignedIn {
+  readonly clientId: string;
+  readonly endpoints: Endpoints;
+  readonly tokens: Tokens;
+}
+
+/** Signs in through the browser. Returns the sign-in, or the fixed text of what went wrong. */
+async function signIn(): Promise<SignedIn | string> {
   const state = randomToken();
   let listener: Listener;
   try {
@@ -230,35 +225,33 @@ async function signIn(clientId: string): Promise<Tokens | string> {
     return error instanceof Error ? error.message : "could not listen for the sign-in";
   }
   try {
+    const metadata = await ask(`${server}${METADATA_PATH}`);
+    const endpoints = metadata.status === 200 ? readEndpoints(metadata.body, server) : null;
+    if (endpoints === null) {
+      return "the server does not publish Cloudflare Access's sign-in: is Managed OAuth on for its application?";
+    }
+    const registered = await ask(endpoints.register, {
+      method: "POST",
+      body: JSON.stringify(registrationRequest(listener.redirectUri)),
+    });
+    const clientId = registered.status < 300 ? readClientId(registered.body) : null;
+    if (clientId === null) {
+      return (
+        `Cloudflare Access did not register this check as a client (HTTP ${registered.status}): ` +
+        "are loopback clients allowed on the application?"
+      );
+    }
     const request: SignIn = {
       origin: server,
+      authorize: endpoints.authorize,
       clientId,
       redirectUri: listener.redirectUri,
       state,
-      verifier: randomToken(48),
+      verifier: await newVerifier(),
     };
     const url = await authorizeUrl(request);
 
-    // The consent page answers 200 only for a client the server knows. A client made a moment
-    // ago can take a while to be seen, so this is asked again before the browser is opened.
-    for (let tries = 1; ; tries += 1) {
-      const page = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
-      await page.body?.cancel();
-      if (page.status === 200) {
-        break;
-      }
-      if (tries >= SETTLE_TRIES) {
-        return (
-          `the server's sign-in page answered HTTP ${page.status} for this check's client. ` +
-          `If the client was deleted, delete ${CLIENT_FILE} and run this again`
-        );
-      }
-      await sleep(SETTLE_PAUSE_MS);
-    }
-
-    console.log(
-      "live: opening the sign-in page in your browser. Choose Allow, and sign in with GitHub if asked.",
-    );
+    console.log("live: opening the sign-in page in your browser. Sign in if asked, and allow the check.");
     console.log("live: if no page opens, open this address yourself:");
     console.log(`      ${url}`);
     openInBrowser(url);
@@ -269,54 +262,37 @@ async function signIn(clientId: string): Promise<Tokens | string> {
     } catch (error) {
       return error instanceof Error ? error.message : "the sign-in did not complete";
     }
-    const response = await http("/token", {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: tokenRequest(request, code).toString(),
-    });
-    let body: unknown;
-    try {
-      body = await response.json();
-    } catch {
-      body = undefined;
-    }
-    const tokens = response.status === 200 ? readTokens(body) : null;
-    return tokens ?? `the server issued no token for the sign-in (HTTP ${response.status})`;
+    const issued = await ask(endpoints.token, { method: "POST", body: tokenRequest(request, code) });
+    const tokens = issued.status === 200 ? readTokens(issued.body) : null;
+    return tokens === null
+      ? `no token was issued for the sign-in (HTTP ${issued.status})`
+      : { clientId, endpoints, tokens };
   } catch {
-    return "the sign-in could not be completed: the server could not be reached";
+    return "the sign-in could not be completed: the server or Cloudflare Access could not be reached";
   } finally {
     listener.close();
   }
 }
 
-/** Ends the sign-in on the server. True if the server took the request. */
-async function signOut(clientId: string, tokens: Tokens): Promise<boolean> {
-  try {
-    const response = await http("/token", {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: revocationRequest(clientId, tokens).toString(),
-    });
-    await response.body?.cancel();
-    return response.status === 200;
-  } catch {
-    return false;
+/** Ends the sign-in. True if every token was taken back. */
+async function signOut({ clientId, endpoints, tokens }: SignedIn): Promise<boolean> {
+  let ended = true;
+  for (const form of revocationRequests(clientId, tokens)) {
+    try {
+      ended = (await ask(endpoints.revoke, { method: "POST", body: form })).status === 200 && ended;
+    } catch {
+      ended = false;
+    }
   }
+  return ended;
 }
 
-const health = await checkHealth(deps);
-if (health.ok) {
-  const head = capture(["git", "rev-parse", "HEAD"]);
-  if (head.status === 0 && health.commit !== undefined && head.stdout.trim() !== health.commit) {
-    deps.note("the deployed commit is not this checkout's HEAD");
-  }
-  await checkSignInRequired(deps);
-
-  const clientId = rememberedClient(server) ?? newClient(server);
+let commit: string | undefined;
+if (await checkStrangers(deps)) {
   const startedAt = Date.now();
-  const tokens = await signIn(clientId);
-  if (typeof tokens === "string") {
-    report({ check: "sign-in as an account on the allowlist", ok: false, problem: tokens });
+  const session = await signIn();
+  if (typeof session === "string") {
+    report({ check: "sign-in as an account on the allowlist", ok: false, problem: session });
   } else {
     report({
       check: "sign-in as an account on the allowlist",
@@ -324,18 +300,21 @@ if (health.ok) {
       took_s: Math.round((Date.now() - startedAt) / 1000),
     });
     try {
-      await checkSignedIn(deps, tokens.accessToken);
+      commit = await checkSignedIn(deps, session.tokens.accessToken);
+      const head = capture(["git", "rev-parse", "HEAD"]);
+      if (head.status === 0 && commit !== undefined && head.stdout.trim() !== commit) {
+        deps.note("the deployed commit is not this checkout's HEAD");
+      }
     } finally {
       const check = "the check's own sign-in is ended";
-      if (await signOut(clientId, tokens)) {
-        // The server's sign-in store can take up to a minute to forget a token everywhere.
+      if (await signOut(session)) {
         const quiet: LiveDeps = { ...deps, report: () => undefined };
         let ended = false;
         for (let tries = 1; !ended && tries <= SETTLE_TRIES; tries += 1) {
           if (tries > 1) {
             await sleep(SETTLE_PAUSE_MS);
           }
-          ended = await checkSignedOut(quiet, tokens.accessToken);
+          ended = await checkSignedOut(quiet, session.tokens.accessToken);
         }
         report(
           ended
@@ -350,7 +329,7 @@ if (health.ok) {
         report({
           check,
           ok: false,
-          problem: "the server did not take the request to end it. It runs out by itself",
+          problem: "the request to end it was not taken. It runs out by itself",
         });
       }
     }
@@ -360,7 +339,7 @@ if (health.ok) {
 const failures = checks.filter((result) => !result.ok).length;
 const path = writeResult("live.json", {
   generated_at: new Date().toISOString(),
-  deployed_commit: health.commit ?? null,
+  deployed_commit: commit ?? null,
   checks,
 });
 console.log(`live: ${checks.length - failures} of ${checks.length} checks passed. Wrote ${path}`);
