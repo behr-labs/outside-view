@@ -98,6 +98,11 @@ if (git(["status", "--porcelain"]) !== "") {
 }
 const commit = git(["rev-parse", "HEAD"]);
 const hostname = ownAddress();
+console.log(
+  hostname === undefined
+    ? `Address: workers.dev, because there is no ${ADDRESS_FILE}.`
+    : `Address: ${hostname}, with workers.dev off.`,
+);
 
 const scratch = mkdtempSync(join(tmpdir(), "outside-view-deploy-"));
 const outputFile = join(scratch, "wrangler-output.ndjson");
