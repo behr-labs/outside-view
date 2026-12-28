@@ -16,7 +16,9 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { addressArguments, parseAddress } from "./lib/address.ts";
 import { connectorInstructions } from "./lib/connector.ts";
+import { ADDRESS_FILE } from "./lib/private-files.ts";
 import { capture, fail, WRANGLER, writeResult } from "./lib/run.ts";
 
 const CONFIG_FILE = "wrangler.jsonc";
@@ -75,6 +77,18 @@ function deployedUrl(outputFile: string): string | undefined {
   return undefined;
 }
 
+/** The deployment's own address, or undefined to be served from workers.dev. */
+function ownAddress(): string | undefined {
+  if (!existsSync(ADDRESS_FILE)) {
+    return undefined;
+  }
+  try {
+    return parseAddress(readFileSync(ADDRESS_FILE, "utf8"));
+  } catch (error) {
+    fail(`deploy: ${ADDRESS_FILE}: ${error instanceof Error ? error.message : "it cannot be read"}.`);
+  }
+}
+
 const branch = git(["rev-parse", "--abbrev-ref", "HEAD"]);
 if (branch !== "main") {
   fail(`deploy: refusing to deploy from "${branch}". Switch to main.`);
@@ -83,11 +97,19 @@ if (git(["status", "--porcelain"]) !== "") {
   fail("deploy: the working tree has uncommitted changes. Commit or stash them first.");
 }
 const commit = git(["rev-parse", "HEAD"]);
+const hostname = ownAddress();
+console.log(
+  hostname === undefined
+    ? `Address: workers.dev, because there is no ${ADDRESS_FILE}.`
+    : `Address: ${hostname}, with workers.dev off.`,
+);
 
 const scratch = mkdtempSync(join(tmpdir(), "outside-view-deploy-"));
 const outputFile = join(scratch, "wrangler-output.ndjson");
 try {
-  const status = wrangler(["deploy", "--var", `COMMIT:${commit}`], { WRANGLER_OUTPUT_FILE_PATH: outputFile });
+  const status = wrangler(["deploy", "--var", `COMMIT:${commit}`, ...addressArguments(hostname)], {
+    WRANGLER_OUTPUT_FILE_PATH: outputFile,
+  });
   if (status !== 0) {
     fail("deploy: wrangler deploy failed. If you are not signed in, run `wrangler login` first.");
   }
@@ -105,7 +127,7 @@ try {
     fail(`deploy: the deploy changed tracked files. Check ${CONFIG_FILE} and discard resource IDs with git.`);
   }
 
-  const url = deployedUrl(outputFile);
+  const url = hostname === undefined ? deployedUrl(outputFile) : `https://${hostname}`;
   if (url === undefined) {
     fail("deploy: the Worker is deployed, but its URL was not found in Wrangler's output.");
   }

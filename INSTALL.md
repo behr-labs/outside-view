@@ -69,7 +69,7 @@ Add the connector in claude.ai (section 7). Optionally run
 
 ## What you need
 
-- A Cloudflare account. The free plan is enough: Workers, D1, Durable Objects and Access (Zero Trust, free for up to 50 users) are all used within it, and nothing needs a paid plan. The Worker is served from your account's `workers.dev` address.
+- A Cloudflare account. The free plan is enough: Workers, D1, Durable Objects and Access (Zero Trust, free for up to 50 users) are all used within it, and nothing needs a paid plan. The Worker is served from your account's `workers.dev` address, or from a name under a domain of your own (step 3).
 - An [OpenRouter](https://openrouter.ai) API key used only for this project, with a monthly credit limit. In the OpenRouter account, switch off prompt logging and training use. This is the only key for model calls and the only running cost. No Anthropic, Google or OpenAI key is used: Claude is already in your chat, and the other labs' models are reached through OpenRouter, whose routing rules are what keep each call on a provider that meets the retention policy.
 - Node 24 and npm 11.10 or later. An older Node, before 22.6, stops `just setup` with a syntax error before it can say which version it needs.
 - Optional: `just`; the 1Password CLI (`op`), if you keep secrets there; `prek` and `gitleaks`, if you plan to commit changes. Use prek, not `pre-commit`: the private-terms hooks are in `scripts/.pre-commit-config.yaml`, which only prek runs.
@@ -118,6 +118,29 @@ a place where no other account can write to the folders above it either.
 
 Until the next two steps are done the Worker is on the internet and serves
 nobody: every request gets `server_misconfigured`.
+
+### An address of your own (optional)
+
+With a domain in the same Cloudflare account, the Worker can have a name under
+it. Put the name in a private file before you deploy:
+
+```
+mkdir -p -m 700 ~/.config/outside-view
+cp address.example.json ~/.config/outside-view/address.json
+```
+
+Edit the file, then run `just deploy`. Cloudflare makes the DNS record and the
+certificate. From then on the Worker answers at that name alone: the deploy
+switches its `workers.dev` address off. A deploy from a computer without the
+file switches `workers.dev` on again and leaves your own name as it is, so copy
+the file to every computer you deploy from. Each deploy starts by saying which
+address it uses.
+
+To move a deployment that is already in use, keep both addresses on until every
+app has moved. In the Cloudflare dashboard, open the Worker's settings and add
+the name as a custom domain. The Access application covers it already, because it
+names the Worker. Add the connector again in claude.ai with the new address and
+remove the old one. Then create the file and deploy.
 
 ## 4. Put Cloudflare Access in front
 
