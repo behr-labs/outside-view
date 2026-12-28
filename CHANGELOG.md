@@ -6,6 +6,10 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **An address of your own.** With a hostname in the private file `address.json`, `just deploy` serves the Worker from that name and switches its `workers.dev` address off. Without the file nothing changes. INSTALL.md, "An address of your own", also says how to move a deployment that is in use. Version step: minor. Skill upload needed: no; the connector must be added again only if you move to a new address.
+
 ### Changed
 
 - **Breaking: sign-in moves from GitHub to Cloudflare Access.** Access stands in front of the whole Worker and refuses a stranger before any code of this project runs; the Worker then checks on every request which Access application it came through and who signed in. Every deployment has to be moved by hand, and it serves nobody until that is done: make the Access application, run `just access`, and add the connector in claude.ai again with an empty client ID (INSTALL.md, "Moving from the GitHub sign-in", with the way back). The new secret `ACCESS_CONFIG` holds the application's audience tag and the allowed email addresses. `allowed_github_ids` in an existing configuration is accepted and ignored. Calls made before the move belong to another caller: background tickets from before it no longer open, and an outcome can still be recorded. Version step: minor (below 1.0.0). Skill upload needed: no; the connector must be added again.

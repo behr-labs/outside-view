@@ -3,7 +3,8 @@
   "name": "outside-view",
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
-  "workers_dev": true,
+  // workers_dev is left out on purpose: Wrangler then serves the Worker from workers.dev, unless a deploy
+  // names an address of your own (address.json, see INSTALL.md), which switches workers.dev off.
   "preview_urls": false,
   // Security invariant: Workers observability and log push stay off.
   "observability": {
