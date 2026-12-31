@@ -32,6 +32,7 @@ import {
   ServerAddressError,
   type SignIn,
   serverOrigin,
+  signInPages,
   tokenRequest,
 } from "../scripts/lib/live-oauth.ts";
 import { COLLECTED_GRACE_MS, jobRuntime } from "../src/jobs/job.ts";
@@ -528,6 +529,34 @@ describe("the live check's own pieces", () => {
     ]) {
       expect(readCallback(stray, state)).toEqual({ kind: "other" });
     }
+  });
+
+  it("sends the browser on to the sign-in page once", () => {
+    let address: string | undefined;
+    const page = signInPages("/start/invented", "invented-state", () => address);
+    expect(page("GET", "/start/invented").status).toBe(410);
+    address = "https://team.cloudflareaccess.com/authorization?state=invented-state";
+    expect(page("POST", "/start/invented").status).toBe(404);
+    expect(page("GET", "/start/another").status).toBe(404);
+    expect(page("GET", "/start/invented")).toMatchObject({ status: 302, location: address });
+    const again = page("GET", "/start/invented");
+    expect(again.status).toBe(410);
+    expect(JSON.stringify(again)).not.toContain("invented-state");
+  });
+
+  it("goes on waiting after a refusal, and takes the code that follows", () => {
+    const page = signInPages("/start/invented", "invented-state", () => undefined);
+    const refused = page("GET", "/callback?error=access_denied&state=invented-state");
+    expect(refused).toMatchObject({ status: 200, refused: "access_denied" });
+    expect(refused).not.toHaveProperty("code");
+    expect(page("GET", "/callback?error=access_denied&state=other")).toEqual({
+      status: 404,
+      text: "Nothing here.",
+    });
+    expect(page("GET", "/callback?code=abc&state=invented-state")).toMatchObject({
+      status: 200,
+      code: "abc",
+    });
   });
 
   it("ends a sign-in by its refresh token first, then its access token", () => {

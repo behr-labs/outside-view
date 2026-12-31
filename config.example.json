@@ -12,7 +12,11 @@
   },
   "caps": {
     "max_input_chars": 100000,
-    "max_output_tokens": 32000
+    "max_output_tokens": 32000,
+    "max_calls_per_hour": 120
+  },
+  "log": {
+    "keep_days": 365
   },
   "time": {
     "budget_ms": 50000,

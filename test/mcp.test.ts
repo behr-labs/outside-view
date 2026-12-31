@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import pkg from "../package.json" with { type: "json" };
 import type { AccessSession } from "../src/access.ts";
 import { parseUserConfig } from "../src/config/schema.ts";
-import { describeTools, SERVER_INSTRUCTIONS, toolFailure } from "../src/mcp.ts";
+import { describeTools, SERVER_INSTRUCTIONS, shortText, toolFailure } from "../src/mcp.ts";
 import { call, makeWorld, migrate, neverReplies, OWNER, rpc, signedIn, type World } from "./helpers.ts";
 
 // Invented content. The model provider is faked in helpers.ts.
@@ -199,6 +199,55 @@ async function waitFor(check: () => Promise<boolean>): Promise<void> {
   }
   throw new Error("the condition was never met");
 }
+
+describe("the limit on calls over MCP", () => {
+  it("refuses a call over the hourly limit before any model is called", async () => {
+    const world = makeWorld({ caps: { max_calls_per_hour: 1 } });
+    await migrate(world.env.DB);
+    world.modelReply = goodReply;
+    expect((await callTool(world, signedIn(), { question: QUESTION })).isError).not.toBe(true);
+    const sent = world.outbound.length;
+    const refused = await callTool(world, signedIn(), { question: QUESTION });
+    expect(refused.isError).toBe(true);
+    expect(JSON.stringify(refused)).toContain("too_many_calls");
+    expect(world.outbound).toHaveLength(sent);
+    expect((await logDump(world)).calls).toHaveLength(1);
+  });
+});
+
+describe("reading a short message", () => {
+  const streamed = (text: string, seen: { pulled: number }) => {
+    const bytes = new TextEncoder().encode(text);
+    return new Request("https://example.org/mcp", {
+      method: "POST",
+      body: new ReadableStream<Uint8Array>({
+        pull(controller) {
+          const piece = bytes.slice(seen.pulled, seen.pulled + 100);
+          seen.pulled += piece.length;
+          if (piece.length === 0) {
+            controller.close();
+          } else {
+            controller.enqueue(piece);
+          }
+        },
+      }),
+    });
+  };
+
+  it("reads one that states no length, whole, when it is short", async () => {
+    const text = `${"a".repeat(199)}é`;
+    expect(await shortText(streamed(text, { pulled: 0 }), 300)).toBe(text);
+  });
+
+  it("stops at the limit, and leaves the other copy whole", async () => {
+    const seen = { pulled: 0 };
+    const text = "a".repeat(20_000);
+    const request = streamed(text, seen);
+    expect(await shortText(request.clone(), 300)).toBeNull();
+    expect(seen.pulled).toBeLessThan(2_000);
+    expect(await request.text()).toBe(text);
+  });
+});
 
 describe("a call's time budget over MCP", () => {
   const FAST = { time: { budget_ms: 1_000, chairman_reserve_ms: 0 } };

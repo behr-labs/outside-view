@@ -26,6 +26,54 @@ async function refusalOf(session: AccessSession | undefined): Promise<unknown> {
   return message?.error;
 }
 
+describe("which messages the Worker takes", () => {
+  const send = (headers: Record<string, string>, method = "POST") =>
+    call(
+      makeWorld(),
+      "/mcp",
+      {
+        method,
+        headers: { accept: "application/json, text/event-stream", ...headers },
+        ...(method === "POST"
+          ? { body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }) }
+          : {}),
+      },
+      signedIn(),
+    );
+
+  it("takes JSON, with or without a character set", async () => {
+    for (const type of ["application/json", "Application/JSON; charset=utf-8"]) {
+      expect((await send({ "content-type": type })).status).toBe(200);
+    }
+  });
+
+  it("takes no other kind of body", async () => {
+    for (const type of [
+      "text/plain",
+      "text/plain; application/json",
+      "application/x-www-form-urlencoded",
+      "",
+    ]) {
+      const response = await send({ "content-type": type });
+      expect(response.status, type).toBe(415);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+    }
+  });
+
+  it("takes nothing that a browser says another site's page sent", async () => {
+    for (const site of ["cross-site", "same-site", "invented"]) {
+      for (const method of ["POST", "GET"]) {
+        const response = await send({ "content-type": "application/json", "sec-fetch-site": site }, method);
+        expect(response.status, site).toBe(403);
+        expect(await response.json()).toMatchObject({ error: "cross_site" });
+      }
+    }
+    for (const site of ["same-origin", "none"]) {
+      expect((await send({ "content-type": "application/json", "sec-fetch-site": site })).status).toBe(200);
+    }
+  });
+});
+
 describe("who the Worker serves", () => {
   it("serves the address on the list, in any capitals", async () => {
     for (const email of [OWNER, "Owner@Example.ORG"]) {

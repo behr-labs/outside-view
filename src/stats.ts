@@ -259,7 +259,12 @@ function latencyOf(values: readonly number[]): Latency {
 function byName<T extends { name: string }>(rows: readonly T[]): Map<string, T[]> {
   const groups = new Map<string, T[]>();
   for (const row of rows) {
-    groups.set(row.name, [...(groups.get(row.name) ?? []), row]);
+    const group = groups.get(row.name);
+    if (group === undefined) {
+      groups.set(row.name, [row]);
+    } else {
+      group.push(row);
+    }
   }
   return groups;
 }
