@@ -42,6 +42,20 @@ describe("addresses in text written after a search", () => {
     '<img src="https&#58;//invented.example/x">',
     "<img/src=https&#58;//invented.example/x>",
     "<a href='https&colon;//invented.example'>x</a>",
+    "!![x][a\\]b]\n\n[a\\]b]: https&colon;//invented&period;example/p",
+    "[x][a b]\n\n[a\nb]: https&colon;//invented&period;example/p",
+    "https\\://invented.example",
+    "https\\://invented\\.example/x",
+    "https\\\\\\://invented.example",
+    "https&colon;//invented&period;example/x",
+    "https&amp;colon;//invented.example/x",
+    "https&amp;amp;#58;//invented.example/x",
+    "https&#x3A//invented.example/x",
+    "https&bsol;://invented.example/x",
+    "java&Tab;script&colon;//invented.example",
+    "www\\.invented\\.example/x",
+    "invented.example/_x",
+    '<div style="background:url(https&colon;//invented&period;example/x)">',
   ])("are taken out unless the search returned them: %j", (text) => {
     const result = clean(`Before ${text.startsWith(">") || text.includes("\n\n") ? "\n" : ""}${text} after`);
     expect(result.text).not.toContain("invented.example");
@@ -60,7 +74,33 @@ describe("addresses in text written after a search", () => {
   });
 
   it("are never a picture, even when the search returned them", () => {
-    expect(clean("![x](https://example.com/a)").text).toBe("[x](https://example.com/a)");
+    for (const mark of ["!", "!!", "\\!!", "&excl;", "!&#33;"]) {
+      expect(clean(`${mark}[x](https://example.com/a)`).text).toBe("[x](https://example.com/a)");
+    }
+    expect(clean("word![x](https://example.com/a)").text).toBe("word[x](https://example.com/a)");
+  });
+
+  it("are taken out when they are numbers", () => {
+    for (const address of ["192.0.2.7/x", "192.0.2.7:80", "192.0.2.7:80/x", "192.0.2.7/12/x"]) {
+      expect(clean(`At ${address} now`)).toEqual({ text: `At ${ADDRESS_REMOVED} now`, removed: 1 });
+    }
+  });
+
+  it("are read past any number of codes within codes", () => {
+    for (const code of [
+      `https&${"amp;".repeat(40)}colon;//invented.example/x`,
+      `https${"\\".repeat(4095)}://invented.example/x`,
+    ]) {
+      const { text } = clean(code);
+      expect(text).not.toMatch(/&\w+;|\\[!-/:-@]/);
+      expect(clean(text).text).not.toContain("https://");
+    }
+  });
+
+  it("cannot hide in a tag", () => {
+    expect(clean('<b title="x">y</b> <!-- z --> Map<string>').text).toBe(
+      '< b title="x">y< /b> < !-- z --> Map< string>',
+    );
   });
 
   it("leave a note where they stood", () => {
@@ -72,7 +112,8 @@ describe("addresses in text written after a search", () => {
       "Node.js/Bun and package.json/lock: 3/4 of cases, e.g. at 10:30, cost £5/month (and/or more).",
       "It is example.com's view, says a@example.com. Is it example.com?",
       "\tconst x = list[0](value); // a comment",
-      "if a <b and c> d, then vec![1, 2] <T> fits; ratio 1.5/2; note: fine",
+      "if a < b and c > d, then it fits; ratio 1.5/2; note: fine; 10.0.0.0/8; version 1.2.3.4",
+      "R&D, AT&T; caf&eacute; C:\\Users\\me",
       "| a | b |\n|---|:--|",
       "[1] first, [Note]: read this. 東京/大阪 👍",
     ].join("\n");
@@ -80,7 +121,24 @@ describe("addresses in text written after a search", () => {
   });
 
   it("are found in long text in a moment", () => {
-    for (const piece of ["a.", "a-", "[", "](", "<a ", "http", "!", "a:/", ") ", "//", "[a]:"]) {
+    for (const piece of [
+      "a.",
+      "a-",
+      "[",
+      "](",
+      "<a ",
+      "http",
+      "!",
+      "a:/",
+      ") ",
+      "//",
+      "[a]:",
+      "&amp;",
+      "&",
+      "\\",
+      "1.",
+      "<a:",
+    ]) {
       const started = Date.now();
       clean(piece.repeat(100_000 / piece.length));
       expect(Date.now() - started, piece).toBeLessThan(2_000);
