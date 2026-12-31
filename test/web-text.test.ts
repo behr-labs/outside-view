@@ -55,6 +55,15 @@ describe("addresses in text written after a search", () => {
     "java&Tab;script&colon;//invented.example",
     "www\\.invented\\.example/x",
     "invented.example/_x",
+    "[x][a\nb]\n\n[a\nb]: //invented.example%2Ecom/x",
+    "[x][a\nb]\n\n[a\nb]: ///invented.example",
+    "[x][a\nb]\n\n[a\nb]:///invented.example",
+    "[x][a\nb]\n\n[a\nb]: //invented.example\u3002com/x",
+    "[x][a\nb]\n\n[a\nb]: tel:invented.example",
+    "> [x](\n> ///invented.example)",
+    "> [x](\n> //%69invented.example/x)",
+    "> [x]:\n> //invented.example%2Ecom/x\n\n[x]",
+    "[x](invented.example)",
     '<div style="background:url(https&colon;//invented&period;example/x)">',
   ])("are taken out unless the search returned them: %j", (text) => {
     const result = clean(`Before ${text.startsWith(">") || text.includes("\n\n") ? "\n" : ""}${text} after`);
@@ -98,6 +107,9 @@ describe("addresses in text written after a search", () => {
   });
 
   it("cannot hide in a tag", () => {
+    for (const address of ["xmpp:a@invented.example", "tel:+15550100", "https:,invented.example"]) {
+      expect(clean(`<${address}>`).text).toBe(`< ${address}>`);
+    }
     expect(clean('<b title="x">y</b> <!-- z --> Map<string>').text).toBe(
       '< b title="x">y< /b> < !-- z --> Map< string>',
     );
@@ -138,6 +150,10 @@ describe("addresses in text written after a search", () => {
       "\\",
       "1.",
       "<a:",
+      "[\n",
+      "[a\n",
+      "]:\n",
+      "](\n",
     ]) {
       const started = Date.now();
       clean(piece.repeat(100_000 / piece.length));

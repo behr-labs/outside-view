@@ -13,6 +13,7 @@ import {
 import { runFullReview } from "../src/tools/full-review.ts";
 import { runIndependentPanel, runIndependentView } from "../src/tools/independent-view.ts";
 import { ToolInputError } from "../src/tools/shared.ts";
+import { quotedFrom } from "../src/tools/web.ts";
 import { servedModel } from "./helpers.ts";
 
 // Invented content throughout. The model provider and the search are faked.
@@ -266,6 +267,18 @@ describe("independent_view with web: true", () => {
     expect(result.web?.search_step.provider_served).toBe("Google");
     // Excerpts from the pages never come back to the caller.
     expect(JSON.stringify(result)).not.toContain("INVENTED-PLANTED");
+  });
+
+  it("knows a quote by its words, in any script", () => {
+    const from = (quote: string, excerpt: string) =>
+      quotedFrom(quote, { url: GOOD_URL, title: "x", excerpt });
+    expect(from("the *New* rule, applies", "So the new rule applies today.")).toBe(true);
+    expect(from("able to pay the fine", "They were unable to pay the fine.")).toBe(false);
+    const japanese = "東京都は来年一月から新しい規則を適用すると発表した。";
+    expect(from("来年一月から新しい規則を適用する", japanese)).toBe(true);
+    expect(from("来年二月から新しい規則を適用する", japanese)).toBe(false);
+    const long = "several invented words ".repeat(60);
+    expect(from(long, long)).toBe(true);
   });
 
   it("keeps a finding only when its quote is in the source it names", async () => {

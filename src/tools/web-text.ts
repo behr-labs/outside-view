@@ -9,7 +9,7 @@
 // It works on text, not on a parsed document, and leans to taking out too
 // much. The text is first written as a reader would see it (`asRead`), so that
 // an address is matched in one form only. A bare site name with nothing after it ("example.com") is kept: it is
-// how prose names a source.
+// how prose names a source. So is a plain email address, which shows where it leads.
 
 import { sourceUrl, withoutHiddenCharacters } from "../openrouter/client.ts";
 
@@ -20,13 +20,13 @@ const TAG_NAMES =
   "(?:a|area|audio|base|body|button|embed|form|frame|iframe|image|img|input|link|math|meta|object|picture|script|source|style|svg|table|td|track|use|video)";
 const TAGS = new RegExp(`</?${TAG_NAMES}(?=[\\s/>])[^>]{0,4000}>`, "gi");
 // The start of any other tag, comment or declaration. `<https://...>` is not one: it is an address in brackets.
-const OPEN_TAG = /<(?=[/!?a-z])(?![a-z][a-z0-9+.-]{1,30}:[^\s<>]*>)/gi;
+const OPEN_TAG = /<(?=[/!?a-z])(?!https?:\/\/[^\s<>]*>)/gi;
 // Every "!" that makes a Markdown link a picture.
 const PICTURE = /(?<!!)!+(?=\[)/g;
-// The target of a Markdown link, and of a reference definition. A target with none of the characters in
+// The target of a Markdown link, and of a reference definition, on the same line or the next. A target with none of the characters in
 // LEADS_SOMEWHERE leads nowhere, so `list[0](value)` in a piece of code stays as it is.
-const TARGET = /(\]\(\s*|^[ \t>*+\d.)-]*\[[^\]\n]+\]:\s*)(<[^>\n]*>?|[^\s<>]+)/gm;
-const LEADS_SOMEWHERE = /[:/\\&%]/;
+const TARGET = /(\]\([\s>]*|^[ \t>*+\d.)-]*\[[^\]]{1,1000}\]:[\s>]*)(<[^>\n]*>?|[^\s<>]+)/gm;
+const LEADS_SOMEWHERE = /[.:@/\\&%]/;
 // Whatever follows the start of an address, up to a character that ends one.
 const REST = '[^\\s<>"`]*';
 // Every start is tried at every letter, without asking what stands before it, so that an underscore or a word
@@ -38,7 +38,7 @@ const ADDRESS = new RegExp(
     `(?:https?|mailto|javascript|vbscript):(?=[^\\s"'\`,;)])${REST}`,
     `(?<![a-z0-9])data:(?=[a-z]+/[a-z])${REST}`,
     // "//host" and "www.host".
-    `(?<![:\\w\\\\/])[\\\\/]{2}(?=[^\\s\\\\/]*(?:[.\\]]|:\\d))${REST}`,
+    `(?<![\\w\\\\/]|[\\w+.-]:)[\\\\/]{2,}(?=[^\\s\\\\/])${REST}`,
     `www\\.(?=[^\\s.])${REST}`,
     // A site name with a port, path, query or fragment behind it. Common file names are not site names.
     "(?<![\\p{L}\\p{N}])(?:[\\p{L}\\p{N}][\\p{L}\\p{N}-]{0,62}\\.){1,8}" +

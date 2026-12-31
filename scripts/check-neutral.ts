@@ -155,7 +155,10 @@ async function scanCommits(
       continue;
     }
     // A changed binary file can hold text with a NUL between its letters. See scannableText.
-    for (const match of findMatches(readablePatchLine(line).replaceAll("\0", ""), terms)) {
+    // A line of content can look like a header line, so a line that reads differently is searched in both forms.
+    const readable = readablePatchLine(line);
+    const text = readable === line ? line : `${line}\n${readable}`;
+    for (const match of findMatches(text.replaceAll("\0", ""), terms)) {
       findings.push(`${label}, commit ${commit}: private term (terms file line ${match.termLine})`);
     }
   }

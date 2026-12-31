@@ -95,9 +95,19 @@ function wordsOf(text: string): string {
     .trim()} `;
 }
 
+/** Scripts that write no space between words, where a quote may start or end inside a run of letters. */
+const NO_SPACES =
+  "[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Thai}\\p{Script=Lao}\\p{Script=Khmer}\\p{Script=Myanmar}]";
+const OPEN_EDGES = new RegExp(`^ (?=${NO_SPACES})|(?<=${NO_SPACES}) $`, "gu");
+
 /** True when the words of `quote` stand together, in order, in what the search returned for this source. */
 export function quotedFrom(quote: string, source: WebSource): boolean {
-  const words = wordsOf(cleanWebText(quote, MAX_FINDING_CHARS));
+  const kept = cleanWebText(quote, MAX_FINDING_CHARS);
+  // A quote cut at the limit may end inside a word, which is then left out.
+  const words = wordsOf(kept.length < MAX_FINDING_CHARS ? kept : kept.replace(/\s\S*$/u, "")).replace(
+    OPEN_EDGES,
+    "",
+  );
   return words.replaceAll(" ", "").length >= MIN_QUOTE_CHARS && wordsOf(source.excerpt ?? "").includes(words);
 }
 
