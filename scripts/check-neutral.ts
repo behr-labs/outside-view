@@ -19,6 +19,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { committedLines } from "./lib/commit-message.ts";
+import { readablePatchLine } from "./lib/git-paths.ts";
 import { compileTerms, findMatches, scannableText, type Term } from "./lib/match-terms.ts";
 import { TERMS_FILE } from "./lib/private-files.ts";
 
@@ -154,7 +155,7 @@ async function scanCommits(
       continue;
     }
     // A changed binary file can hold text with a NUL between its letters. See scannableText.
-    for (const match of findMatches(line.replaceAll("\0", ""), terms)) {
+    for (const match of findMatches(readablePatchLine(line).replaceAll("\0", ""), terms)) {
       findings.push(`${label}, commit ${commit}: private term (terms file line ${match.termLine})`);
     }
   }

@@ -2,7 +2,8 @@
 //
 // Rules: matching is case-insensitive. A term of three characters or fewer must
 // stand alone as a word (so a short term never fires inside a longer word). A
-// longer term matches anywhere, including inside other words.
+// longer term matches anywhere, including inside other words. An accented letter
+// matches however it is stored, as one character or as a letter and its accent.
 
 export interface Term {
   /** 1-based line number of the term in the terms file. */
@@ -27,7 +28,7 @@ function escapeRegExp(text: string): string {
 export function compileTerms(lines: readonly string[]): Term[] {
   const terms: Term[] = [];
   lines.forEach((raw, index) => {
-    const text = raw.trim();
+    const text = raw.trim().normalize("NFC");
     if (text === "" || text.startsWith("#")) {
       return;
     }
@@ -44,13 +45,16 @@ export function findMatches(text: string, terms: readonly Term[]): Match[] {
   if (terms.length === 0) {
     return matches;
   }
-  text.split("\n").forEach((line, index) => {
-    for (const term of terms) {
-      if (term.pattern.test(line)) {
-        matches.push({ textLine: index + 1, termLine: term.line });
+  text
+    .normalize("NFC")
+    .split("\n")
+    .forEach((line, index) => {
+      for (const term of terms) {
+        if (term.pattern.test(line)) {
+          matches.push({ textLine: index + 1, termLine: term.line });
+        }
       }
-    }
-  });
+    });
   return matches;
 }
 
