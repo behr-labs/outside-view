@@ -36,7 +36,14 @@ import {
   type StageStatus,
   totalCost,
 } from "./stages.ts";
-import { assertWebAllowed, runWebSearch, type WebEvidence, type WebReport, webReport } from "./web.ts";
+import {
+  assertWebAllowed,
+  linkedToSources,
+  runWebSearch,
+  type WebEvidence,
+  type WebReport,
+  webReport,
+} from "./web.ts";
 
 export { type ToolContext, ToolInputError } from "./shared.ts";
 
@@ -189,16 +196,17 @@ export async function runIndependentView(
     ),
   );
   // A reply that did not fit the shape is not passed on as raw text: its web
-  // claims and addresses would skip the filter to the sources the search returned.
+  // claims would skip the check that ties each one to a finding.
   const { response, raw_text: _raw, ...rest } = result;
-  const answer = response === null ? null : (({ web_claims: _claims, ...view }) => view)(response);
+  const { web_claims: claims = [], ...view } = response ?? {};
+  const { reply, removed } = linkedToSources(found, view as IndependentViewOutput);
   return {
     call_id: tracker.callId,
     lens: lens.name,
     prompt_version: PROMPT_VERSION,
     ...rest,
-    response: answer,
-    web: webReport(found, response?.web_claims ?? []),
+    response: response === null ? null : reply,
+    web: webReport(found, claims, removed),
   };
 }
 

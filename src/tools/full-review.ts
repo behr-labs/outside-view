@@ -40,7 +40,7 @@ import {
 import { type IndependentViewResult, runIndependentView } from "./independent-view.ts";
 import { fields, guardOptions, type ToolContext, trackerFor } from "./shared.ts";
 import { assertNotStopped, type CallTracker, totalCost } from "./stages.ts";
-import { assertWebAllowed } from "./web.ts";
+import { assertWebAllowed, linkedToSources } from "./web.ts";
 
 /** What the caller is told when a review has a second opinion but no ruling. */
 export const FINISH_WITH_CHAIRMAN =
@@ -192,6 +192,14 @@ export async function runFullReview(
       return degraded("chairman_failed", null, error.code);
     }
     throw error;
+  }
+  // The chairman read an answer written after a web search, so its text is held to the same sources.
+  if (second.web !== undefined) {
+    const { response, raw_text = "" } = chairman;
+    chairman = {
+      ...chairman,
+      ...linkedToSources(second.web, raw_text === "" ? { response } : { response, raw_text }).reply,
+    };
   }
   if (chairman.response === null) {
     return degraded("chairman_failed", chairman);

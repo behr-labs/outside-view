@@ -63,9 +63,12 @@ export interface WebSource {
   readonly excerpt: string | null;
 }
 
-/** Longest title and excerpt kept from a source. Both are text from a stranger's page. */
+/**
+ * Longest title and excerpt kept from a source. Both are text from a stranger's page. The excerpt is held
+ * while the call runs, to check a finding's quote against, and goes no further.
+ */
 const MAX_TITLE_CHARS = 200;
-const MAX_EXCERPT_CHARS = 2_000;
+const MAX_EXCERPT_CHARS = 20_000;
 const MAX_URL_CHARS = 2_000;
 
 /**
@@ -411,12 +414,16 @@ const urlCitation = z.object({
 });
 
 /**
- * Control, zero-width, direction-changing and Unicode tag characters: invisible
- * in a title or excerpt, so a place to hide text from a reader but not from a model.
+ * Characters that show nothing: invisible in a title or excerpt, so a place to hide text from a reader but
+ * not from a model. Named by Unicode's own properties (control, format and "default ignorable" characters,
+ * and the two line separators), so that a list kept here cannot fall behind it.
  */
-const HIDDEN_CHARACTERS =
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters is the point.
-  /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\u{e0000}-\u{e007f}]/gu;
+const HIDDEN_CHARACTERS = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu;
+
+/** The same characters taken out of text of several lines, which keeps its line ends and tabs. */
+export function withoutHiddenCharacters(text: string): string {
+  return text.replace(HIDDEN_CHARACTERS, (character) => (/[\n\r\t]/.test(character) ? character : ""));
+}
 
 /** Text from a stranger's page, made safe to carry: hidden characters gone, whitespace folded, length capped. */
 export function cleanWebText(text: string, max: number): string {
