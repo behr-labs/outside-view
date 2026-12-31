@@ -64,12 +64,22 @@ describe("addresses in text written after a search", () => {
     "> [x](\n> //%69invented.example/x)",
     "> [x]:\n> //invented.example%2Ecom/x\n\n[x]",
     "[x](invented.example)",
+    "](\n\n[a b]: tel:invented.example\n\n[x][a b]",
+    "[c]:\n\n[a b]: ftp:invented.example\n\n[x][a b]",
+    "](\n- [a b]: tel:invented.example\n\n[x][a b]",
+    `[x](${"a".repeat(400)}/invented.example)`,
     '<div style="background:url(https&colon;//invented&period;example/x)">',
   ])("are taken out unless the search returned them: %j", (text) => {
     const result = clean(`Before ${text.startsWith(">") || text.includes("\n\n") ? "\n" : ""}${text} after`);
     expect(result.text).not.toContain("invented.example");
     expect(result.text).toMatch(/^Before[\s\S]*after$/);
     expect(result.removed).toBeGreaterThan(0);
+  });
+
+  it("leave no reference definition behind a numbered line", () => {
+    expect(clean("](\n1. [a b]: tel:1\n\n[x][a b]").text).toBe(
+      `](\n${ADDRESS_REMOVED} [a b]: tel:1\n\n[x][a b]`,
+    );
   });
 
   it("stay when the search returned them, as it returned them", () => {

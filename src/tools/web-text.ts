@@ -23,10 +23,15 @@ const TAGS = new RegExp(`</?${TAG_NAMES}(?=[\\s/>])[^>]{0,4000}>`, "gi");
 const OPEN_TAG = /<(?=[/!?a-z])(?!https?:\/\/[^\s<>]*>)/gi;
 // Every "!" that makes a Markdown link a picture.
 const PICTURE = /(?<!!)!+(?=\[)/g;
-// The target of a Markdown link, and of a reference definition, on the same line or the next. A target with none of the characters in
-// LEADS_SOMEWHERE leads nowhere, so `list[0](value)` in a piece of code stays as it is.
-const TARGET = /(\]\([\s>]*|^[ \t>*+\d.)-]*\[[^\]]{1,1000}\]:[\s>]*)(<[^>\n]*>?|[^\s<>]+)/gm;
-const LEADS_SOMEWHERE = /[.:@/\\&%]/;
+// The target of a Markdown link, and of a reference definition, on the same line or a later one. Only a target
+// that leads somewhere is matched (one of these characters near its start, or a great length), so that
+// `list[0](value)` in a piece of code stays as it is and no other target is passed over on its account.
+const LEADS = "[.:@/\\\\&%]";
+const TARGET = new RegExp(
+  `(\\]\\([\\s>]*|^[ \\t>*+\\d.)-]*\\[[^\\]]{1,1000}\\]:[\\s>]*)` +
+    `(?=<[^>\\n]{0,300}${LEADS}|<[^>\\n]{301}|[^\\s<>]{0,300}${LEADS}|[^\\s<>]{301})(<[^>\\n]*>?|[^\\s<>]+)`,
+  "gm",
+);
 // Whatever follows the start of an address, up to a character that ends one.
 const REST = '[^\\s<>"`]*';
 // Every start is tried at every letter, without asking what stands before it, so that an underscore or a word
@@ -179,9 +184,7 @@ export function linkedText(text: string, urls: ReadonlySet<string>): LinkedText 
     })
     .replace(OPEN_TAG, "< ")
     .replace(PICTURE, "")
-    .replace(TARGET, (whole, opening: string, target: string) =>
-      LEADS_SOMEWHERE.test(target) ? opening + settle(target.replace(/^<|>$/g, "")) : whole,
-    )
+    .replace(TARGET, (_, opening: string, target: string) => opening + settle(target.replace(/^<|>$/g, "")))
     .replace(ADDRESS, settle);
   return { text: cleaned, removed };
 }
