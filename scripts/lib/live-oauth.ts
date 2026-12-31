@@ -148,7 +148,11 @@ export interface SignIn {
   readonly verifier: string;
 }
 
-/** The address to open in a browser. It carries no secret: the verifier stays here. */
+/**
+ * The sign-in address. The verifier is not in it and stays here. The `state`
+ * is, so the address is handed to the browser by the listener's own page
+ * (`signInPages`), never as a program's argument.
+ */
 export async function authorizeUrl(signIn: SignIn): Promise<string> {
   const url = new URL(signIn.authorize);
   for (const [name, value] of Object.entries({
@@ -186,8 +190,8 @@ function sameText(a: string, b: string): boolean {
 
 /**
  * Reads a request that reached the listening port. Only a request to
- * /callback that carries this run's `state` counts: anything else on this
- * computer that finds the port gets nothing and ends nothing.
+ * /callback that carries this run's `state` counts: anything else that finds
+ * the port gets nothing and ends nothing.
  */
 export function readCallback(requestUrl: string, state: string): Callback {
   let url: URL;
@@ -208,6 +212,60 @@ export function readCallback(requestUrl: string, state: string): Callback {
     return { kind: "other" };
   }
   return { kind: "code", code };
+}
+
+/** What the listener answers to one request, and what it learnt from it. */
+export interface Page {
+  readonly status: number;
+  readonly text: string;
+  /** Where the browser is sent on to. */
+  readonly location?: string;
+  /** The code the sign-in came back with. */
+  readonly code?: string;
+  /** The OAuth error code of a sign-in that came back refused. The listener keeps waiting. */
+  readonly refused?: string;
+}
+
+/**
+ * The pages of the listening port. `startPath` sends the first request for it
+ * on to `address()` and no later one: a second request means that something
+ * else has read the path, or that the user should start again. A refusal does
+ * not end the wait, because the user can still go back and allow the sign-in.
+ */
+export function signInPages(
+  startPath: string,
+  state: string,
+  address: () => string | undefined,
+): (method: string | undefined, requestUrl: string) => Page {
+  let opened = false;
+  const nothing: Page = { status: 404, text: "Nothing here." };
+  return (method, requestUrl) => {
+    if (method !== "GET") {
+      return nothing;
+    }
+    if (sameText(requestUrl, startPath)) {
+      const location = address();
+      if (opened || location === undefined) {
+        return {
+          status: 410,
+          text: "This address works once and has been used. If you did not open it, stop the check and run it again.",
+        };
+      }
+      opened = true;
+      return { status: 302, text: "Going on to the sign-in page.", location };
+    }
+    const callback = readCallback(requestUrl, state);
+    if (callback.kind === "code") {
+      return {
+        status: 200,
+        text: "Signed in. You can close this tab and go back to the terminal.",
+        code: callback.code,
+      };
+    }
+    return callback.kind === "refused"
+      ? { status: 200, text: "The sign-in was not completed. See the terminal.", refused: callback.error }
+      : nothing;
+  };
 }
 
 /** The form that exchanges the code for tokens. Sent to Access's token address, in the body. */

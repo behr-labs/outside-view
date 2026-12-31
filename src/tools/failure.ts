@@ -11,6 +11,7 @@ import { CallStoppedError } from "./stages.ts";
 export type JobErrorCode =
   | "background_unavailable"
   | "too_many_jobs"
+  | "too_many_calls"
   | "ticket_invalid"
   | "job_not_found"
   | "job_lost"
@@ -21,6 +22,8 @@ const JOB_MESSAGES: Readonly<Record<JobErrorCode, string>> = {
     "This server cannot run a background job right now. Make the call without `background`.",
   too_many_jobs:
     "Too many background jobs are already running for this account. Collect one with get_review, or wait for one to finish.",
+  too_many_calls:
+    "This account has made as many calls in the last hour as this server allows. Nothing was sent. Wait before making another.",
   ticket_invalid: "That is not a ticket. Pass the `ticket` exactly as the background call returned it.",
   job_not_found:
     "No job is waiting under this ticket for this account. It was never started, its result was already collected, or it has expired. Nothing can be recovered: start the call again.",
@@ -30,7 +33,7 @@ const JOB_MESSAGES: Readonly<Record<JobErrorCode, string>> = {
     "The job could not be reached just now. Nothing was changed or lost: call get_review again with the same ticket.",
 };
 
-/** A problem with a background job. The message is fixed text and safe to show to the caller. */
+/** A problem with a background job, or a call over its account's limit. The message is fixed text and safe to show to the caller. */
 export class JobError extends Error {
   override readonly name = "JobError";
   readonly code: JobErrorCode;

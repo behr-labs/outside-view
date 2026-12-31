@@ -12,6 +12,7 @@ import {
   DEFAULT_CAPS,
   DEFAULT_EFFORTS,
   DEFAULT_JOBS,
+  DEFAULT_LOG,
   DEFAULT_MODELS,
   DEFAULT_PERSONA,
   DEFAULT_STATS_THRESHOLDS,
@@ -52,8 +53,15 @@ export const userConfigSchema = z.strictObject({
     .strictObject({
       max_input_chars: z.number().int().min(1).max(1_000_000).default(DEFAULT_CAPS.max_input_chars),
       max_output_tokens: z.number().int().min(256).max(200_000).default(DEFAULT_CAPS.max_output_tokens),
+      max_calls_per_hour: z.number().int().min(1).max(10_000).default(DEFAULT_CAPS.max_calls_per_hour),
     })
     .default({ ...DEFAULT_CAPS }),
+  // Rows of calls older than this are deleted. The least is a month, the period `stats` covers unless asked.
+  log: z
+    .strictObject({
+      keep_days: z.number().int().min(30).max(3650).default(DEFAULT_LOG.keep_days),
+    })
+    .default({ ...DEFAULT_LOG }),
   // How long one tool call may take. Set `budget_ms` a few seconds under the
   // tool timeout of the client with the shortest one.
   time: z

@@ -16,8 +16,9 @@ import { NAME, VERSION } from "./config/meta.ts";
 import { PROMPT_VERSION } from "./config/prompts.ts";
 import type { UserConfig } from "./config/schema.ts";
 import { collectJob, RefusedBeforeStart, startJob } from "./jobs/client.ts";
-import { cancelCall, type Ending, finishCall, isCancelled, requestKey, startCall } from "./log.ts";
-import { describeFailure, endingOf } from "./tools/failure.ts";
+import { ownerKey } from "./jobs/log.ts";
+import { cancelCall, type Ending, finishCall, isCancelled, requestKey, startCall, tidyLog } from "./log.ts";
+import { describeFailure, endingOf, JobError } from "./tools/failure.ts";
 import { recordOutcomeInput, runRecordOutcome, runStats, statsInput } from "./tools/outcomes.ts";
 import {
   chairman,
@@ -263,8 +264,10 @@ interface RequestInfo {
 /**
  * Runs a model-calling tool and logs it from start to end.
  *
- * A row is written as the call starts, at the same time as the work begins:
- * neither waits for the other. When the work ends, the row is updated with
+ * A row is written before the work begins, because writing it is also what
+ * holds the account to its calls per hour. A call over that is refused, with
+ * nothing sent and no row. If the log cannot be written, the call is made
+ * without a row. When the work ends, the row is updated with
  * how it ended and one row is written per model call. The rows are built from
  * metadata fields only. `logged` tells the caller whether record_outcome will
  * find this call.
@@ -293,26 +296,32 @@ function runAndLog<T extends object>(
   });
 
   const job = (async (): Promise<ToolResult> => {
-    const started = requestKey(context.principal, request.mcpReq.id).then((key) =>
-      startCall(db, {
+    const { principal } = context;
+    const started = await startCall(
+      db,
+      {
         ...planned,
         call_id: callId,
         prompt_version: PROMPT_VERSION,
         budget_ms: budget,
-        request_key: key,
-      }),
+        request_key: await requestKey(principal, request.mcpReq.id),
+        ...(principal === undefined ? {} : { owner_key: await ownerKey(principal) }),
+      },
+      { per_hour: config.caps.max_calls_per_hour },
     );
+    if (started === "too_many_calls" || started === "too_many_jobs") {
+      return toolFailure(new JobError(started));
+    }
     let reply: ToolResult;
     let ending: Omit<Ending, "latency_ms" | "stages">;
     try {
       const result = await work(tracker);
       ending = { status: "completed", error: null, degraded: null, ...describeResult(result) };
-      reply = ok({ ...result, logged: await started });
+      reply = ok({ ...result, logged: started === "logged" });
     } catch (error) {
       ending = { ...endingOf(error), degraded: null, row: null };
       reply = toolFailure(error, { call_id: callId, status: ending.status, budget_ms: budget });
     }
-    await started;
     await finishCall(db, callId, {
       ...ending,
       // The result was ready, but the client had stopped waiting for it.
@@ -320,6 +329,7 @@ function runAndLog<T extends object>(
       latency_ms: Date.now() - tracker.startedAt,
       stages: tracker.stages,
     });
+    context.waitUntil?.(tidyLog(db, config.log.keep_days));
     return reply;
   })();
   context.waitUntil?.(job);
@@ -497,6 +507,30 @@ export function buildServer(context: ToolContext): McpServer {
 /** A cancel message is a few hundred bytes. Nothing larger is looked at. */
 const MAX_CANCEL_BYTES = 2048;
 
+/** The body as text, or null as soon as it is seen to be longer than `max` bytes. The rest is not read. */
+export async function shortText(message: Request, max: number): Promise<string | null> {
+  const reader = message.body?.getReader();
+  if (reader === undefined) {
+    return "";
+  }
+  const decoder = new TextDecoder();
+  let text = "";
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      return text + decoder.decode();
+    }
+    size += value.byteLength;
+    if (size > max) {
+      // Not waited for: a copy of a request settles its cancel only when the other copy has been read.
+      reader.cancel().catch(() => undefined);
+      return null;
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+}
+
 /**
  * Marks a call as cancelled when the request is a cancel message for it.
  *
@@ -506,15 +540,19 @@ const MAX_CANCEL_BYTES = 2048;
  * request ID is read from the body, and only its hash is used.
  */
 async function noteCancellation(request: Request, context: ToolContext): Promise<void> {
-  // A body that states a larger size is not read here at all.
-  const stated = Number(request.headers.get("content-length") ?? 0);
-  if (request.method !== "POST" || context.db === undefined || !(stated <= MAX_CANCEL_BYTES)) {
+  // A body that states a larger size is not read here at all. One that states none is read up to the limit.
+  const stated = request.headers.get("content-length");
+  if (
+    request.method !== "POST" ||
+    context.db === undefined ||
+    (stated !== null && !(Number(stated) <= MAX_CANCEL_BYTES))
+  ) {
     return;
   }
   let body: unknown;
   try {
-    const text = await request.clone().text();
-    if (text.length > MAX_CANCEL_BYTES) {
+    const text = await shortText(request.clone(), MAX_CANCEL_BYTES);
+    if (text === null) {
       return;
     }
     body = JSON.parse(text);

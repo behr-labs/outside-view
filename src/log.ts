@@ -241,9 +241,26 @@ export interface StartRow {
   readonly prompt_version: string;
   readonly budget_ms: number;
   readonly request_key: string | null;
-  /** Set for a call that runs as a background job: a hash of who started it. See src/jobs/log.ts. */
+  /** True for a call that runs as a background job. */
+  readonly background?: boolean;
+  /** A hash of who made the call. See `ownerKey` in src/jobs/log.ts. */
   readonly owner_key?: string;
 }
+
+/** What one account may do. Applied only to a row that has an `owner_key`. */
+export interface StartLimits {
+  /** Calls in the last hour, direct and background together. */
+  readonly per_hour: number;
+  /** Background jobs at a time. A row older than `since` that never ended is not counted as running. */
+  readonly running?: { readonly max: number; readonly since: Date };
+}
+
+/**
+ * What came of logging the start of a call. "too_many_calls" and
+ * "too_many_jobs": the account is at a limit, no row was written and the call
+ * must not be made. "not_logged": the log could not be written.
+ */
+export type Started = "logged" | "too_many_calls" | "too_many_jobs" | "not_logged";
 
 /** How a call ended, with the metadata row of its result when it had one. */
 export interface Ending {
@@ -270,36 +287,100 @@ export async function requestKey(principal: string | undefined, requestId: unkno
   return Array.from(digest.slice(0, 16), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-/** Writes the row for a call that is starting. Returns false if it could not be written. */
-export async function startCall(db: D1Database | undefined, row: StartRow): Promise<boolean> {
+const HOUR_MS = 3_600_000;
+const RECENT = "(SELECT COUNT(*) FROM calls WHERE owner_key = ?12 AND timestamp >= ?13)";
+const RUNNING =
+  "(SELECT COUNT(*) FROM calls WHERE owner_key = ?12 AND status = 'started' AND background = 1 AND timestamp >= ?15)";
+
+/**
+ * Writes the row for a call that is starting, if its account is under its
+ * limits. The counting and the writing are one statement, so calls that arrive
+ * together are counted one after the other.
+ */
+export async function startCall(
+  db: D1Database | undefined,
+  row: StartRow,
+  limits?: StartLimits,
+): Promise<Started> {
   if (db === undefined) {
-    return false;
+    return "not_logged";
+  }
+  const values = [
+    row.call_id,
+    now(),
+    row.tool,
+    row.second_model,
+    row.chairman_model,
+    row.lens,
+    row.effort,
+    row.prompt_version,
+    row.budget_ms,
+    row.request_key,
+    row.background === true ? 1 : null,
+    row.owner_key ?? null,
+  ];
+  const conditions: string[] = [];
+  if (limits !== undefined && row.owner_key !== undefined) {
+    conditions.push(`${RECENT} < ?14`);
+    values.push(new Date(Date.now() - HOUR_MS).toISOString(), limits.per_hour);
+    if (limits.running !== undefined) {
+      conditions.push(`${RUNNING} < ?16`);
+      values.push(limits.running.since.toISOString(), limits.running.max);
+    }
   }
   try {
-    await db
+    const written = await db
       .prepare(
         `INSERT INTO calls (call_id, timestamp, tool, second_model, chairman_model, lens, effort_level, prompt_version,
            status, budget_ms, request_key, background, owner_key)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'started', ?9, ?10, ?11, ?12)`,
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'started', ?9, ?10, ?11, ?12
+         ${conditions.length === 0 ? "" : `WHERE ${conditions.join(" AND ")}`}
+         RETURNING call_id`,
       )
-      .bind(
-        row.call_id,
-        now(),
-        row.tool,
-        row.second_model,
-        row.chairman_model,
-        row.lens,
-        row.effort,
-        row.prompt_version,
-        row.budget_ms,
-        row.request_key,
-        row.owner_key === undefined ? null : 1,
-        row.owner_key ?? null,
-      )
-      .run();
-    return true;
+      .bind(...values)
+      .first();
+    if (written !== null) {
+      return "logged";
+    }
+    // Which limit it was. The hourly one is named when it applies: waiting for a job would not help.
+    const hour = await db
+      .prepare("SELECT COUNT(*) AS calls FROM calls WHERE owner_key = ?1 AND timestamp >= ?2")
+      .bind(row.owner_key ?? null, new Date(Date.now() - HOUR_MS).toISOString())
+      .first<{ calls: number }>();
+    return limits?.running === undefined || (hour?.calls ?? 0) >= limits.per_hour
+      ? "too_many_calls"
+      : "too_many_jobs";
   } catch {
-    return false;
+    return "not_logged";
+  }
+}
+
+/** Most calls whose rows one tidy-up deletes, so that it stays a small write. */
+const TIDY_CALLS = 200;
+
+/**
+ * Deletes the rows of calls older than `keepDays`, oldest first and a few at a
+ * time. Run after each call, so the log needs no timer of its own. A failure
+ * is left for the next run.
+ */
+export async function tidyLog(db: D1Database | undefined, keepDays: number): Promise<void> {
+  if (db === undefined) {
+    return;
+  }
+  const before = new Date(Date.now() - keepDays * 24 * HOUR_MS).toISOString();
+  const old = "SELECT call_id FROM calls WHERE timestamp < ?1 ORDER BY timestamp, call_id LIMIT ?2";
+  try {
+    if ((await db.prepare(old).bind(before, 1).first()) === null) {
+      return;
+    }
+    // One transaction, and `calls` last: the other two find their rows through it.
+    await db.batch(
+      ["call_stages", "job_steps", "calls"].map((table) =>
+        db.prepare(`DELETE FROM ${table} WHERE call_id IN (${old})`).bind(before, TIDY_CALLS),
+      ),
+    );
+  } catch {
+    // Nothing is lost: the rows are still there for the next run.
   }
 }
 

@@ -2,20 +2,20 @@
 // result. The job itself is in job.ts.
 //
 // Starting a job does everything that can refuse the call before a ticket is
-// handed out: the caller's running jobs are counted, and the tool's own
+// handed out: the caller's recent calls and running jobs are counted, and the tool's own
 // checks (the input cap, the confidentiality tripwire, the model allowlist,
 // vendor independence) are run once here with the network closed. A call
 // that would be refused is refused at once, not minutes later.
 
 import { PROMPT_VERSION } from "../config/prompts.ts";
-import { finishCall, startCall } from "../log.ts";
+import { finishCall, startCall, tidyLog } from "../log.ts";
 import { JOB_LOST_AFTER_MS } from "../stats.ts";
 import { endingOf, JobError } from "../tools/failure.ts";
 import type { NamedTool } from "../tools/registry.ts";
 import type { ToolContext } from "../tools/shared.ts";
 import { newTracker } from "../tools/stages.ts";
 import type { JobPayload } from "./job.ts";
-import { collectFailed, countRunningJobs, ownerKey } from "./log.ts";
+import { collectFailed, ownerKey } from "./log.ts";
 import { encodeTicket, newKey, parseTicket } from "./seal.ts";
 
 export interface StartedJob {
@@ -83,29 +83,30 @@ export async function startJob(context: ToolContext, tool: NamedTool, input: unk
   }
   const budget = config.jobs.budget_ms;
   const owner = await ownerKey(principal);
-  const running = await countRunningJobs(db, owner, new Date(Date.now() - budget - JOB_LOST_AFTER_MS));
-  if (running === null) {
-    throw new JobError("background_unavailable");
-  }
-  if (running >= config.jobs.max_running) {
-    throw new JobError("too_many_jobs");
-  }
-
   const parsed = tool.parse(input);
   const callId = crypto.randomUUID();
   const began = Date.now();
-  const logged = await startCall(db, {
-    ...tool.plan(parsed, config),
-    call_id: callId,
-    prompt_version: PROMPT_VERSION,
-    budget_ms: budget,
-    request_key: null,
-    owner_key: owner,
-  });
+  const logged = await startCall(
+    db,
+    {
+      ...tool.plan(parsed, config),
+      call_id: callId,
+      prompt_version: PROMPT_VERSION,
+      budget_ms: budget,
+      request_key: null,
+      background: true,
+      owner_key: owner,
+    },
+    {
+      per_hour: config.caps.max_calls_per_hour,
+      running: { max: config.jobs.max_running, since: new Date(began - budget - JOB_LOST_AFTER_MS) },
+    },
+  );
   // Without its row a job could not be counted, so it is not started.
-  if (!logged) {
-    throw new JobError("background_unavailable");
+  if (logged !== "logged") {
+    throw new JobError(logged === "not_logged" ? "background_unavailable" : logged);
   }
+  context.waitUntil?.(tidyLog(db, config.log.keep_days));
   const fail = async (error: unknown): Promise<void> => {
     await finishCall(db, callId, {
       ...endingOf(error),

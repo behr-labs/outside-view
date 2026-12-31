@@ -31,33 +31,15 @@ function now(): string {
 }
 
 /**
- * A stable key for who started a job, so that their running jobs can be
+ * A stable key for who made a call, so that their calls and running jobs can be
  * counted. A plain hash of the caller's address: a pseudonym, not a secret. Someone
- * who can read the log and try addresses can tell which jobs one account
- * started. The log holds no content for that to lead to.
+ * who can read the log and try addresses can tell which calls one account
+ * made. The log holds no content for that to lead to.
  */
 export async function ownerKey(principal: string): Promise<string> {
   const bytes = new TextEncoder().encode(`owner\n${principal}`);
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   return Array.from(digest.slice(0, 16), (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
-/**
- * How many jobs this caller has running: started since `since` and not yet
- * ended. Null when that cannot be read, which the caller treats as "too many".
- */
-export async function countRunningJobs(db: D1Database, owner: string, since: Date): Promise<number | null> {
-  try {
-    const row = await db
-      .prepare(
-        "SELECT COUNT(*) AS running FROM calls WHERE owner_key = ?1 AND status = 'started' AND background = 1 AND timestamp >= ?2",
-      )
-      .bind(owner, since.toISOString())
-      .first<{ running: number }>();
-    return row?.running ?? null;
-  } catch {
-    return null;
-  }
 }
 
 /** Records that a step has started. Returns its number, for `stepEnded`, or null if it could not be written. */

@@ -46,9 +46,10 @@ Known and accepted:
   that is one click and no new sign-in, so read the page before you allow.
 - A background job that the platform stops is lost: nothing is stored that
   it could be resumed from, and the call has to be made again.
-- The limit on background jobs per account is checked before a job starts,
-  not held as a lock, so calls made at the same instant can pass it by one or
-  two.
+- The limits per account (calls in an hour, background jobs at a time) are
+  counted in the call log, in the statement that records the call. A direct
+  call made while the log cannot be written is not counted; a background one
+  is refused.
 - If a job's timer never fires, its record (an ID, a state, a check value and
   times; no content) stays in its Durable Object. An encrypted result that
   outlived its timer would stay unreadable without its ticket.

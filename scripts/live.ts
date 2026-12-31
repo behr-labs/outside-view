@@ -42,7 +42,6 @@ import {
   METADATA_PATH,
   newVerifier,
   randomToken,
-  readCallback,
   readClientId,
   readEndpoints,
   readTokens,
@@ -50,6 +49,7 @@ import {
   ServerAddressError,
   type SignIn,
   serverOrigin,
+  signInPages,
   type Tokens,
   tokenRequest,
 } from "./lib/live-oauth.ts";
@@ -92,7 +92,11 @@ function origin(): string {
 
 interface Listener {
   readonly redirectUri: string;
-  /** The code the sign-in came back with. Rejects with fixed text if it was refused or never came. */
+  /** Sends the browser that asks for it on to the sign-in page, once. */
+  readonly startUrl: string;
+  /** Sets the address `startUrl` leads to. */
+  readonly leadTo: (address: string) => void;
+  /** The code the sign-in came back with. Rejects with fixed text if none came. */
   readonly code: Promise<string>;
   readonly close: () => void;
 }
@@ -104,7 +108,7 @@ function listen(state: string): Promise<Listener> {
     const code = new Promise<string>((resolve, reject) => {
       settle = { resolve, reject };
     });
-    // A refusal that arrives before anyone waits for it is still reported, by whoever waits next.
+    // A failure that arrives before anyone waits for it is still reported, by whoever waits next.
     code.catch(() => undefined);
     // The page asks for no referrer and no caching: its own address holds the sign-in's code.
     const headers = {
@@ -113,25 +117,35 @@ function listen(state: string): Promise<Listener> {
       "referrer-policy": "no-referrer",
       "x-content-type-options": "nosniff",
     };
+    let address: string | undefined;
+    let refused: string | undefined;
+    const startPath = `/start/${randomToken()}`;
+    const pageFor = signInPages(startPath, state, () => address);
     const server = createServer((request, response) => {
-      const callback =
-        request.method === "GET" ? readCallback(request.url ?? "", state) : { kind: "other" as const };
-      if (callback.kind === "other") {
-        response.writeHead(404, headers).end("Nothing here.\n");
-        return;
-      }
-      if (callback.kind === "refused") {
-        response.writeHead(200, headers).end("The sign-in was refused. You can close this tab.\n");
-        settle?.reject(new Error(`the sign-in was refused (${callback.error})`));
-        return;
-      }
+      const page = pageFor(request.method, request.url ?? "");
       response
-        .writeHead(200, headers)
-        .end("Signed in. You can close this tab and go back to the terminal.\n");
-      settle?.resolve(callback.code);
+        .writeHead(page.status, {
+          ...headers,
+          ...(page.location === undefined ? {} : { location: page.location }),
+        })
+        .end(`${page.text}\n`);
+      if (page.refused !== undefined && refused === undefined) {
+        refused = page.refused;
+        console.log(`live: the sign-in was refused (${refused}). Still waiting: allow it, or press Ctrl-C.`);
+      }
+      if (page.code !== undefined) {
+        settle?.resolve(page.code);
+      }
     });
     const timer = setTimeout(
-      () => settle?.reject(new Error("no sign-in arrived within five minutes")),
+      () =>
+        settle?.reject(
+          new Error(
+            refused === undefined
+              ? "no sign-in arrived within five minutes"
+              : `the sign-in was refused (${refused}) and not allowed within five minutes`,
+          ),
+        ),
       SIGN_IN_TIMEOUT_MS,
     );
     server.once("error", () => notReady(new Error("could not listen on this computer for the sign-in")));
@@ -139,6 +153,10 @@ function listen(state: string): Promise<Listener> {
       const { port } = server.address() as AddressInfo;
       ready({
         redirectUri: `http://127.0.0.1:${port}/callback`,
+        startUrl: `http://127.0.0.1:${port}${startPath}`,
+        leadTo: (to) => {
+          address = to;
+        },
         code,
         close: () => {
           clearTimeout(timer);
@@ -150,6 +168,8 @@ function listen(state: string): Promise<Listener> {
   });
 }
 
+// `url` becomes an argument of another program, which every account on this computer can list. It is the
+// listener's own address, which works once, never the sign-in address.
 function openInBrowser(url: string): void {
   const command =
     process.platform === "darwin" ? "open" : process.platform === "win32" ? undefined : "xdg-open";
@@ -246,11 +266,12 @@ async function signIn(): Promise<SignedIn | string> {
       verifier: await newVerifier(),
     };
     const url = await authorizeUrl(request);
+    listener.leadTo(url);
 
     console.log("live: opening the sign-in page in your browser. Sign in if asked, and allow the check.");
     console.log("live: if no page opens, open this address yourself:");
     console.log(`      ${url}`);
-    openInBrowser(url);
+    openInBrowser(listener.startUrl);
 
     let code: string;
     try {

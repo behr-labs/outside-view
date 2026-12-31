@@ -15,6 +15,7 @@ import {
   rowForPanel,
   type StartRow,
   startCall,
+  tidyLog,
   writeCall,
 } from "../src/log.ts";
 import { ABANDONED_AFTER_MS, computeStats, percentile, warningsFor } from "../src/stats.ts";
@@ -474,11 +475,75 @@ async function stored(callId: string): Promise<Record<string, unknown> | null> {
   return env.DB.prepare("SELECT * FROM calls WHERE call_id = ?1").bind(callId).first();
 }
 
+describe("the limits on starting a call", () => {
+  const since = () => new Date(Date.now() - 600_000);
+  const rows = async () =>
+    (await env.DB.prepare("SELECT COUNT(*) AS n FROM calls").first<{ n: number }>())?.n;
+
+  it("counts one account's calls in the last hour, whatever kind they are", async () => {
+    await migrate(env.DB);
+    const limits = { per_hour: 2 };
+    const mine = (over: Partial<StartRow> = {}) => startRow({ owner_key: "a".repeat(32), ...over });
+    expect(await startCall(env.DB, mine(), limits)).toBe("logged");
+    expect(await startCall(env.DB, mine({ background: true }), limits)).toBe("logged");
+    expect(await startCall(env.DB, mine(), limits)).toBe("too_many_calls");
+    expect(await rows()).toBe(2);
+    expect(await startCall(env.DB, startRow({ owner_key: "b".repeat(32) }), limits)).toBe("logged");
+    // Older calls no longer count.
+    await env.DB.prepare("UPDATE calls SET timestamp = ?1")
+      .bind(new Date(Date.now() - 3_700_000).toISOString())
+      .run();
+    expect(await startCall(env.DB, mine(), limits)).toBe("logged");
+  });
+
+  it("counts background calls alone as running jobs", async () => {
+    await migrate(env.DB);
+    const limits = () => ({ per_hour: 100, running: { max: 1, since: since() } });
+    const row = (background: boolean) => startRow({ owner_key: "a".repeat(32), background });
+    expect(await startCall(env.DB, row(false), limits())).toBe("logged");
+    expect(await startCall(env.DB, row(true), limits())).toBe("logged");
+    expect(await startCall(env.DB, row(true), limits())).toBe("too_many_jobs");
+  });
+});
+
+describe("tidying the log", () => {
+  it("deletes calls past the age, with their model calls and job steps, and nothing else", async () => {
+    await migrate(env.DB);
+    const old = startRow({ owner_key: "a".repeat(32) });
+    const recent = startRow({ owner_key: "a".repeat(32) });
+    for (const row of [old, recent]) {
+      await startCall(env.DB, row);
+      await finishCall(env.DB, row.call_id, ending({ stages: [stage()] }));
+      await env.DB.prepare(
+        "INSERT INTO job_steps (call_id, seq, step, started_at, status) VALUES (?1, 0, 'second', ?2, 'completed')",
+      )
+        .bind(row.call_id, new Date().toISOString())
+        .run();
+    }
+    const age = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+    await env.DB.prepare("UPDATE calls SET timestamp = ?2 WHERE call_id = ?1")
+      .bind(old.call_id, age(31))
+      .run();
+    await env.DB.prepare("UPDATE calls SET timestamp = ?2 WHERE call_id = ?1")
+      .bind(recent.call_id, age(29))
+      .run();
+    await tidyLog(env.DB, 30);
+    for (const table of ["calls", "call_stages", "job_steps"]) {
+      const { results } = await env.DB.prepare(`SELECT DISTINCT call_id FROM ${table}`).all();
+      expect(results, table).toEqual([{ call_id: recent.call_id }]);
+    }
+  });
+
+  it("leaves the call alone when the log cannot be written", async () => {
+    await expect(tidyLog(undefined, 30)).resolves.toBeUndefined();
+  });
+});
+
 describe("a call logged from start to end", () => {
   it("has a row as soon as it starts, before anything is known about how it ends", async () => {
     await migrate(env.DB);
     const start = startRow({ request_key: await requestKey("4242", 7) });
-    expect(await startCall(env.DB, start)).toBe(true);
+    expect(await startCall(env.DB, start)).toBe("logged");
     expect(await stored(start.call_id)).toMatchObject({
       status: "started",
       tool: "independent_view",
@@ -651,13 +716,13 @@ describe("a call logged from start to end", () => {
   });
 
   it("fails quietly when there is no database, no table or no such call", async () => {
-    expect(await startCall(undefined, startRow())).toBe(false);
+    expect(await startCall(undefined, startRow())).toBe("not_logged");
     expect(await finishCall(undefined, crypto.randomUUID(), ending())).toBe(false);
     expect(await isCancelled(undefined, crypto.randomUUID())).toBe(false);
     await migrate(env.DB);
     expect(await finishCall(env.DB, crypto.randomUUID(), ending({ stages: [] }))).toBe(false);
     await env.DB.prepare("DROP TABLE IF EXISTS calls").run();
-    expect(await startCall(env.DB, startRow())).toBe(false);
+    expect(await startCall(env.DB, startRow())).toBe("not_logged");
     expect(await cancelCall(env.DB, await requestKey("4242", 1))).toBe(false);
   });
 

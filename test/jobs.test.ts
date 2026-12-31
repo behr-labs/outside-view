@@ -652,6 +652,32 @@ describe("a background job", () => {
     });
   });
 
+  it("keeps to both limits when starts arrive together", async () => {
+    world.modelReply = gate().reply;
+    const codes = async (config: Record<string, unknown>, principal: string) =>
+      (
+        await Promise.all(
+          Array.from({ length: 6 }, () =>
+            startJob(contextFor(world, principal, config), toolNamed("full_review"), REVIEW_INPUT).then(
+              (started) => started.status as string,
+              (error: { code: string }) => error.code,
+            ),
+          ),
+        )
+      ).sort();
+    expect(await codes({ jobs: { max_running: 2 } }, OWNER)).toEqual([
+      "started",
+      "started",
+      ...Array(4).fill("too_many_jobs"),
+    ]);
+    expect(await codes({ jobs: { max_running: 10 }, caps: { max_calls_per_hour: 3 } }, OTHER)).toEqual([
+      "started",
+      "started",
+      "started",
+      ...Array(3).fill("too_many_calls"),
+    ]);
+  });
+
   it("starts no job when the log is missing or cannot be read, or when no job store is bound", async () => {
     const ctx = contextFor(world, OWNER);
     const { db: _db, ...noLog } = ctx;

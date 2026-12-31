@@ -23,6 +23,14 @@ export const DEFAULT_CAPS = {
   max_input_chars: 100_000,
   /** Output token budget for one model call, reasoning included. */
   max_output_tokens: 32_000,
+  /** Calls to the model-calling tools one account may make in an hour, direct and background together. */
+  max_calls_per_hour: 120,
+} as const;
+
+/** The call log. */
+export const DEFAULT_LOG = {
+  /** How long a call's rows are kept. */
+  keep_days: 365,
 } as const;
 
 /** When the stats tool starts to warn, and at what shares. */

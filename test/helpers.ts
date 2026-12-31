@@ -134,6 +134,7 @@ export async function migrate(db: D1Database): Promise<void> {
     import("../migrations/0004_effort_level.sql?raw"),
     import("../migrations/0005_background_jobs.sql?raw"),
     import("../migrations/0006_web_search.sql?raw"),
+    import("../migrations/0007_calls_by_account.sql?raw"),
   ]);
   const statements = files
     .map((file) => file.default)
