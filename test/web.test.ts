@@ -277,6 +277,12 @@ describe("independent_view with web: true", () => {
     const japanese = "東京都は来年一月から新しい規則を適用すると発表した。";
     expect(from("来年一月から新しい規則を適用する", japanese)).toBe(true);
     expect(from("来年二月から新しい規則を適用する", japanese)).toBe(false);
+    const mixed = "当社は5Gネットワークの提供を2026年に開始します。";
+    expect(from("5Gネットワークの提供を2026年に開始します", mixed)).toBe(true);
+    expect(from("Gネットワークの提供を2026年に開始します", mixed)).toBe(false);
+    expect(from("भारतीय संविधान", "यह भारतीय संविधान है")).toBe(true);
+    const run = `2026年 ${"新しい規則を適用する".repeat(70)}`;
+    expect(from(run, run)).toBe(true);
     const long = "several invented words ".repeat(60);
     expect(from(long, long)).toBe(true);
   });

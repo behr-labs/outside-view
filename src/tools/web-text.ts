@@ -142,7 +142,8 @@ function asRead(text: string): string {
   return current.replace(/[&\\]/g, " ");
 }
 
-const TRAILING = /[.,;:!?)\]}'*_|]$/;
+// What may follow an address in prose: these, and the quotes, dashes and full stops of other scripts.
+const TRAILING = /(?:[.,;:!?)\]}'*_|~]|[^\P{P}\0-\x7f])$/u;
 const MAX_TRAILING = 8;
 
 export interface LinkedText {

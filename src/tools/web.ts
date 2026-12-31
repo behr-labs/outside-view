@@ -86,29 +86,30 @@ export function matchSource(raw: string, sources: readonly WebSource[]): WebSour
   return sources.find((source) => source.url === url) ?? null;
 }
 
+/** A character of a script that writes no space between words. Each one counts as a word. */
+const NO_SPACES =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/gu;
+
 /** Letters and digits alone, in one case: a quote may differ in its marks, spacing and emphasis. */
-function wordsOf(text: string): string {
-  return ` ${text
+function wordsOf(text: string): string[] {
+  return text
     .normalize("NFKC")
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
-    .trim()} `;
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, " ")
+    .replace(NO_SPACES, " $& ")
+    .split(" ")
+    .filter((word) => word !== "");
 }
-
-/** Scripts that write no space between words, where a quote may start or end inside a run of letters. */
-const NO_SPACES =
-  "[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Thai}\\p{Script=Lao}\\p{Script=Khmer}\\p{Script=Myanmar}]";
-const OPEN_EDGES = new RegExp(`^ (?=${NO_SPACES})|(?<=${NO_SPACES}) $`, "gu");
 
 /** True when the words of `quote` stand together, in order, in what the search returned for this source. */
 export function quotedFrom(quote: string, source: WebSource): boolean {
   const kept = cleanWebText(quote, MAX_FINDING_CHARS);
   // A quote cut at the limit may end inside a word, which is then left out.
-  const words = wordsOf(kept.length < MAX_FINDING_CHARS ? kept : kept.replace(/\s\S*$/u, "")).replace(
-    OPEN_EDGES,
-    "",
+  const words = kept.length < MAX_FINDING_CHARS ? wordsOf(kept) : wordsOf(kept).slice(0, -1);
+  return (
+    words.join("").length >= MIN_QUOTE_CHARS &&
+    ` ${wordsOf(source.excerpt ?? "").join(" ")} `.includes(` ${words.join(" ")} `)
   );
-  return words.replaceAll(" ", "").length >= MIN_QUOTE_CHARS && wordsOf(source.excerpt ?? "").includes(words);
 }
 
 /** Anything that lists the sources a search returned. */

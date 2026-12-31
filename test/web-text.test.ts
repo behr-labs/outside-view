@@ -76,6 +76,16 @@ describe("addresses in text written after a search", () => {
     expect(result.removed).toBeGreaterThan(0);
   });
 
+  it("stay when struck through or in the marks of another script", () => {
+    for (const text of [
+      "~~[B](https://example.com/a)~~",
+      "\u201chttps://example.com/a\u201d",
+      "https://example.com/a\u2014 and https://example.com/a\u3002",
+    ]) {
+      expect(clean(text)).toEqual({ text, removed: 0 });
+    }
+  });
+
   it("leave no reference definition behind a numbered line", () => {
     expect(clean("](\n1. [a b]: tel:1\n\n[x][a b]").text).toBe(
       `](\n${ADDRESS_REMOVED} [a b]: tel:1\n\n[x][a b]`,
