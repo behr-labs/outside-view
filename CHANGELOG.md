@@ -22,6 +22,7 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- **The private-terms scan finds a term written without an accent again** when the text stores the accent as a separate character after the letter. Run `just check-neutral` once if you have used the scan since the security hardening listed above. Scripts only: nothing to deploy. Version step: patch. Skill upload needed: no.
 - **`just live` no longer fails on how Cloudflare answers when it ends its own sign-in.** Access answers HTTP 400 for a token it does not know, so a token that ended with the one before it read as a refusal. The check now goes by use: it renews the sign-in once, ends it, and then the access tokens must be turned away and the refresh tokens must give no new one. It prints what Access answered. Scripts and tests only: nothing to deploy. Version step: patch. Skill upload needed: no.
 - **OpenAI models on Azure are reported as `safety`, not `zdr`.** OpenRouter's public list now marks those endpoints as keeping prompts for abuse monitoring (not training), so the `zdr` label on chairman results was no longer true. The routing request is the same as before; the label, the README and the invariants now say what happens. Skill upload needed: no.
 
