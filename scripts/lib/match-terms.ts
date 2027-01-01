@@ -8,7 +8,10 @@
 export interface Term {
   /** 1-based line number of the term in the terms file. */
   readonly line: number;
+  /** The term as it is written, tested on the text as it is stored. */
   readonly pattern: RegExp;
+  /** The term with each accented letter as one character, tested on the text in that same form. */
+  readonly composed: RegExp;
 }
 
 export interface Match {
@@ -24,17 +27,21 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+function patternFor(text: string): RegExp {
+  const body = escapeRegExp(text);
+  const source = text.length <= SHORT_TERM_MAX ? `(?<![A-Za-z0-9])${body}(?![A-Za-z0-9])` : body;
+  return new RegExp(source, "i");
+}
+
 /** Turns the lines of a terms file into matchers. Blank lines and # comments are skipped. */
 export function compileTerms(lines: readonly string[]): Term[] {
   const terms: Term[] = [];
   lines.forEach((raw, index) => {
-    const text = raw.trim().normalize("NFC");
+    const text = raw.trim();
     if (text === "" || text.startsWith("#")) {
       return;
     }
-    const body = escapeRegExp(text);
-    const source = text.length <= SHORT_TERM_MAX ? `(?<![A-Za-z0-9])${body}(?![A-Za-z0-9])` : body;
-    terms.push({ line: index + 1, pattern: new RegExp(source, "i") });
+    terms.push({ line: index + 1, pattern: patternFor(text), composed: patternFor(text.normalize("NFC")) });
   });
   return terms;
 }
@@ -45,16 +52,15 @@ export function findMatches(text: string, terms: readonly Term[]): Match[] {
   if (terms.length === 0) {
     return matches;
   }
-  text
-    .normalize("NFC")
-    .split("\n")
-    .forEach((line, index) => {
-      for (const term of terms) {
-        if (term.pattern.test(line)) {
-          matches.push({ textLine: index + 1, termLine: term.line });
-        }
+  text.split("\n").forEach((line, index) => {
+    const composed = line.normalize("NFC");
+    for (const term of terms) {
+      // Both forms, because composing alone would hide a plain letter that has a separate accent after it.
+      if (term.pattern.test(line) || term.composed.test(composed)) {
+        matches.push({ textLine: index + 1, termLine: term.line });
       }
-    });
+    }
+  });
   return matches;
 }
 

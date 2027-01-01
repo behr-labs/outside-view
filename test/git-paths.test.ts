@@ -34,4 +34,9 @@ describe("accented letters", () => {
     expect(findMatches("notes for Zoe\u0308", terms)).toHaveLength(1);
     expect(findMatches("notes for Zoë", compileTerms(["Zoe\u0308"]))).toHaveLength(1);
   });
+
+  it("do not hide a term written without the accent", () => {
+    expect(findMatches("notes for Zoe\u0308", compileTerms(["Zoe"]))).toHaveLength(1);
+    expect(findMatches("myZoe\u0308notes", compileTerms(["Zoe\u0308"]))).toHaveLength(1);
+  });
 });
