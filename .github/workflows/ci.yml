@@ -33,19 +33,11 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .node-version
-      - name: Install at the locked versions
-        run: npm ci
-      - name: Biome
-        run: npx --no-install biome ci .
-      - name: tsc
-        run: npx --no-install tsc --noEmit
-      - name: Vitest
-        run: npx --no-install vitest run
-      - name: npm audit (dev dependencies included)
-        run: npm audit --audit-level=high
-      - name: npm audit signatures
-        run: npm audit signatures
+      # Before anything of this repo's own runs: code from a pull request could change what a later step finds.
       - name: gitleaks, full history
+        env:
+          # git's empty tree: a repo's .gitattributes could otherwise mark a file as binary, and its diff would be empty.
+          GIT_ATTR_SOURCE: 4b825dc642cb6eb9a060e54bf8d69288fbee4904
         run: |
           curl -sSfL -o gitleaks.tar.gz \
             "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
@@ -54,5 +46,17 @@ jobs:
           tar -xzf gitleaks.tar.gz -C "${RUNNER_TEMP}/gitleaks" gitleaks
           rm gitleaks.tar.gz
           # Every ref, and the diff a merge commit introduces, which `git log -p` leaves out by default.
-          "${RUNNER_TEMP}/gitleaks/gitleaks" git --no-banner --redact --config .gitleaks.toml \
+          "${RUNNER_TEMP}/gitleaks/gitleaks" git --no-banner --redact --ignore-gitleaks-allow --config .gitleaks.toml \
             --log-opts="--full-history --all --diff-merges=remerge" .
+      - name: Install at the locked versions
+        run: npm ci
+      - name: npm audit (dev dependencies included)
+        run: npm audit --audit-level=high
+      - name: npm audit signatures
+        run: npm audit signatures
+      - name: Biome
+        run: npx --no-install biome ci .
+      - name: tsc
+        run: npx --no-install tsc --noEmit
+      - name: Vitest
+        run: npx --no-install vitest run
