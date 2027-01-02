@@ -5,10 +5,11 @@ title = "gitleaks rules: the defaults, plus secret references"
 [extend]
 useDefault = true
 
+# The whole finding has to be a reference, with at most the name it is given to. A rule's finding can be a whole
+# command, and one that only held a reference somewhere used to let a real token beside it through.
 [[allowlists]]
 description = "Secret references (op:// and keychain:) are safe to commit"
 regexTarget = "match"
 regexes = [
-    '''op://[A-Za-z0-9 ._/-]+''',
-    '''keychain:[A-Za-z0-9._/-]+''',
+    '''^["']?[\w.-]{0,100}["']?\s*(?:=>|[=:]?=|:)?\s*["']?(?:op://[A-Za-z0-9 ._/-]+|keychain:[A-Za-z0-9._/-]+)["'`\s;,]*$''',
 ]

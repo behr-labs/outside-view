@@ -16,14 +16,15 @@ repos:
     hooks:
       - id: gitleaks
         name: gitleaks (staged changes)
-        entry: gitleaks git --pre-commit --staged --redact --no-banner --config .gitleaks.toml
+        # git's empty tree: a repo's .gitattributes could otherwise mark a file as binary, and its diff would be empty.
+        entry: env GIT_ATTR_SOURCE=4b825dc642cb6eb9a060e54bf8d69288fbee4904 gitleaks git --pre-commit --staged --ignore-gitleaks-allow --redact --no-banner --config .gitleaks.toml
         language: system
         pass_filenames: false
         always_run: true
         stages: [pre-commit]
       - id: biome
         name: biome check --write
-        entry: npx --no-install biome check --write --no-errors-on-unmatched --files-ignore-unknown=true
+        entry: npx --no-install biome check --write --no-errors-on-unmatched --files-ignore-unknown=true --
         language: system
         types: [text]
         require_serial: true
